@@ -10,6 +10,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -20,6 +21,8 @@ import (
 const (
 	Label   = "net.dolkens.vineyardd"
 	binName = "vineyardd"
+	// launcherName is the windowless program the Windows logon task runs (cmd/vineyardd-launcher).
+	launcherName = binName + "-launcher.exe"
 )
 
 func BinDir() string { return filepath.Join(config.Dir(), "bin") }
@@ -33,6 +36,31 @@ func InstalledBinary() string {
 }
 
 func LogFile() string { return filepath.Join(config.Dir(), "vineyardd.log") }
+
+// PIDFile holds the pid of the running `vineyardd run`, so a restart can wait for it to exit.
+func PIDFile() string { return filepath.Join(config.Dir(), "vineyardd.pid") }
+
+// WritePIDFile records this process as the running daemon; the returned func removes the file.
+func WritePIDFile() func() {
+	pid := os.Getpid()
+	if os.WriteFile(PIDFile(), []byte(strconv.Itoa(pid)), 0o644) != nil {
+		return func() {}
+	}
+	return func() {
+		if readPID() == pid {
+			_ = os.Remove(PIDFile())
+		}
+	}
+}
+
+func readPID() int {
+	b, err := os.ReadFile(PIDFile())
+	if err != nil {
+		return 0
+	}
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return pid
+}
 
 // UpgradeLogFile collects the output of self-installs started by an upgrade.
 func UpgradeLogFile() string { return filepath.Join(config.Dir(), "upgrade.log") }
@@ -168,11 +196,20 @@ func EnsureBinary() (string, error) {
 		os.Remove(tmp)
 		return "", fmt.Errorf("copied only %d bytes of %s; refusing to install a truncated binary", n, self)
 	}
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(dst) // rename over a running exe fails; the task is stopped before install
+	// On Windows a rename over a running exe fails. The daemon is stopped before install, but the
+	// file can stay locked for a moment after its process is killed, so retry for a few seconds.
+	var renameErr error
+	for i := 0; i < 20; i++ {
+		if runtime.GOOS == "windows" {
+			_ = os.Remove(dst)
+		}
+		if renameErr = os.Rename(tmp, dst); renameErr == nil || runtime.GOOS != "windows" {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		return "", err
+	if renameErr != nil {
+		return "", renameErr
 	}
 	// The release signature travels with the binary, so this daemon can pass it on to its peers
 	// (release.SigPath). A binary without one leaves none behind: a stale signature never verifies.
@@ -202,11 +239,13 @@ func Install() (string, error) {
 	if runtime.GOOS == "windows" {
 		// A running exe cannot be replaced. Only kill by image name when we are not that image
 		// ourselves (an in-place `vineyardd.exe install` would otherwise terminate here).
-		_ = run("schtasks", "/End", "/TN", "Vineyard")
+		stopTask()
 		if self, err := os.Executable(); err == nil {
 			if same, _ := sameFile(self, InstalledBinary()); !same {
 				_ = run("taskkill", "/IM", binName+".exe", "/F")
 			}
+			// Started from the Run key rather than the task; it exits once its daemon has.
+			_ = run("taskkill", "/IM", launcherName, "/F")
 		}
 	}
 	bin, err := EnsureBinary()
@@ -243,6 +282,32 @@ func Uninstall() (string, error) {
 	return "", fmt.Errorf("unsupported OS %s", runtime.GOOS)
 }
 
+// RestartSelf restarts the service from inside the running daemon (the web app's Restart). On
+// Windows `schtasks /End` kills the task's process, which is this one, so the restart would stop
+// halfway with the daemon down. There a detached `vineyardd restart` does the bounce instead, the same
+// way an upgrade's installer outlives the daemon it replaces. launchd and systemd restart the service
+// themselves, so a direct call is fine there.
+func RestartSelf() error {
+	if runtime.GOOS != "windows" {
+		return Restart()
+	}
+	logf, err := os.OpenFile(UpgradeLogFile(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer logf.Close()
+	fmt.Fprintf(logf, "\n==== %s: restart requested by the daemon\n", time.Now().Format(time.RFC3339))
+	cmd := exec.Command(InstalledBinary(), "restart")
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.Dir = config.Dir()
+	cmd.Env = append(os.Environ(), "VINEYARD_DIR="+config.Dir())
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start restart helper: %w", err)
+	}
+	return cmd.Process.Release()
+}
+
 // Restart bounces the service so a new binary or config takes effect.
 func Restart() error {
 	switch runtime.GOOS {
@@ -258,6 +323,7 @@ func Restart() error {
 
 func run(name string, args ...string) error {
 	cmd := exec.Command(name, args...)
+	noWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -363,10 +429,11 @@ WantedBy=default.target
 const runKey = `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
 
 func installSchtasks(bin string) (string, error) {
-	_ = run("schtasks", "/End", "/TN", "Vineyard")
+	stopTask()
 	_ = run("schtasks", "/Delete", "/TN", "Vineyard", "/F")
 	_ = run("reg", "delete", runKey, "/v", "Vineyard", "/f")
-	tr := fmt.Sprintf(`"%s" run`, bin)
+	command, args := launchCommand(bin)
+	tr := fmt.Sprintf(`"%s" %s`, command, args)
 
 	var errs []string
 	if xmlPath, err := writeTaskXML(bin); err == nil {
@@ -382,6 +449,19 @@ func installSchtasks(bin string) (string, error) {
 	} else {
 		errs = append(errs, err.Error())
 	}
+	// A task registered from an elevated shell belongs to Administrators: a normal token can neither
+	// delete nor re-create it, but may still change it in place. Pointing its action at the launcher is
+	// all an upgrade needs; the rest of its definition stays as it was.
+	if hasTask() {
+		if err := run("schtasks", "/Change", "/TN", "Vineyard", "/TR", tr); err == nil {
+			if err := run("schtasks", "/Run", "/TN", "Vineyard"); err != nil {
+				return "", err
+			}
+			return "scheduled task 'Vineyard' updated in place (it was registered elevated, so it cannot be replaced) and started (logs: " + LogFile() + ")", nil
+		} else {
+			errs = append(errs, err.Error())
+		}
+	}
 	if err := run("schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", "Vineyard", "/TR", tr); err == nil {
 		if err := run("schtasks", "/Run", "/TN", "Vineyard"); err != nil {
 			return "", err
@@ -389,6 +469,14 @@ func installSchtasks(bin string) (string, error) {
 		return "scheduled task 'Vineyard' installed and started (logs: " + LogFile() + ")", nil
 	} else {
 		errs = append(errs, err.Error())
+	}
+	if hasTask() {
+		// The task stays and keeps starting vineyardd.exe at logon, which hands over to the launcher
+		// (HandOffToLauncher). A Run key as well would start a second daemon.
+		if err := startHidden(bin); err != nil {
+			return "", err
+		}
+		return "the existing scheduled task 'Vineyard' could not be replaced or changed (registered elevated?); it starts the daemon through the launcher. Started now (logs: " + LogFile() + "). Errors:\n  " + strings.Join(errs, "\n  "), nil
 	}
 	// No task scheduler access at all: start at logon from the Run key and launch it now.
 	if err := run("reg", "add", runKey, "/v", "Vineyard", "/t", "REG_SZ", "/d", tr, "/f"); err != nil {
@@ -398,11 +486,29 @@ func installSchtasks(bin string) (string, error) {
 	if err := startHidden(bin); err != nil {
 		return "", err
 	}
-	return "registered in HKCU Run (task scheduler refused: " + errs[0] + ") and started (logs: " + LogFile() + ")", nil
+	return "registered in HKCU Run (task scheduler refused: " + strings.Join(errs, "; ") + ") and started (logs: " + LogFile() + ")", nil
+}
+
+// launchCommand is what the logon task (or Run key) executes to start the daemon: the windowless
+// launcher when there is one, so no console window appears, else the daemon itself.
+func launchCommand(bin string) (command, args string) {
+	if l := installLauncher(); l != "" {
+		return l, "run"
+	}
+	return bin, "run"
 }
 
 // startHidden launches the daemon detached, without a console window.
 func startHidden(bin string) error {
+	if l := installLauncher(); l != "" {
+		cmd := exec.Command(l, "run")
+		cmd.Dir = config.Dir()
+		detach(cmd)
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		return cmd.Process.Release()
+	}
 	return run("powershell", "-NoProfile", "-Command", fmt.Sprintf(`Start-Process -WindowStyle Hidden -FilePath '%s' -ArgumentList 'run'`, strings.ReplaceAll(bin, "'", "''")))
 }
 
@@ -410,18 +516,61 @@ func hasTask() bool { return run("schtasks", "/Query", "/TN", "Vineyard") == nil
 
 func restartWindows() error {
 	if hasTask() {
-		_ = run("schtasks", "/End", "/TN", "Vineyard")
+		stopTask()
 		return run("schtasks", "/Run", "/TN", "Vineyard")
 	}
 	_ = run("taskkill", "/IM", binName+".exe", "/F")
+	waitDaemonExit(readPID(), 5*time.Second)
 	return startHidden(InstalledBinary())
 }
 
-func uninstallWindows() {
+// stopTask ends the logon task and waits until the daemon it ran has exited. The task's process is
+// the launcher, so `/End` kills only that; the daemon notices (WatchLauncher) and shuts down, and a
+// start before it has let go of its port and binary would fail. A task from before the launcher runs
+// the daemon itself, which `/End` kills directly (and which wrote no pid file to wait on). The task also allows a single instance
+// (IgnoreNew), so a /Run while the old one is still marked running is silently dropped.
+func stopTask() {
+	pid := readPID()
 	_ = run("schtasks", "/End", "/TN", "Vineyard")
+	waitTaskStopped(10 * time.Second)
+	// A daemon the task did not start itself (the Run key, or a hand-off from an old task) runs under
+	// a launcher /End does not reach; ending that launcher makes the daemon shut down the same way.
+	_ = run("taskkill", "/IM", launcherName, "/F")
+	waitDaemonExit(pid, 10*time.Second)
+}
+
+// waitTaskStopped polls until the Vineyard task no longer reports Running, or the timeout passes.
+func waitTaskStopped(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		cmd := exec.Command("schtasks", "/Query", "/TN", "Vineyard", "/FO", "CSV", "/NH")
+		noWindow(cmd)
+		out, err := cmd.Output()
+		if err != nil || !taskRunning(string(out)) {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// taskRunning reads the Status column of `schtasks /Query /FO CSV /NH`.
+func taskRunning(csv string) bool {
+	for _, line := range strings.Split(csv, "\n") {
+		f := strings.Split(strings.TrimSpace(line), `","`)
+		if len(f) >= 3 && strings.Trim(f[len(f)-1], `"`) == "Running" {
+			return true
+		}
+	}
+	return false
+}
+
+func uninstallWindows() {
+	stopTask()
 	_ = run("schtasks", "/Delete", "/TN", "Vineyard", "/F")
 	_ = run("reg", "delete", runKey, "/v", "Vineyard", "/f")
 	_ = run("taskkill", "/IM", binName+".exe", "/F")
+	_ = run("taskkill", "/IM", launcherName, "/F")
+	_ = os.Remove(filepath.Join(BinDir(), launcherName))
 }
 
 // writeTaskXML writes a Task Scheduler definition (UTF-16LE, as schtasks expects) for a logon task
@@ -431,7 +580,8 @@ func writeTaskXML(bin string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	xml := taskXML(bin, u.Username)
+	command, args := launchCommand(bin)
+	xml := taskXML(command, args, u.Username)
 	path := filepath.Join(config.Dir(), "vineyard-task.xml")
 	if err := os.WriteFile(path, xml, 0o600); err != nil {
 		return "", err
@@ -439,7 +589,7 @@ func writeTaskXML(bin string) (string, error) {
 	return path, nil
 }
 
-func taskXML(bin, username string) []byte {
+func taskXML(command, args, username string) []byte {
 	esc := func(s string) string {
 		return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
 	}
@@ -467,10 +617,10 @@ func taskXML(bin, username string) []byte {
     <RestartOnFailure><Interval>PT1M</Interval><Count>10</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Author">
-    <Exec><Command>%s</Command><Arguments>run</Arguments></Exec>
+    <Exec><Command>%s</Command><Arguments>%s</Arguments></Exec>
   </Actions>
 </Task>
-`, esc(username), esc(username), esc(bin))
+`, esc(username), esc(username), esc(command), esc(args))
 	// UTF-16LE with BOM.
 	runes := utf16.Encode([]rune(body))
 	out := make([]byte, 0, 2*len(runes)+2)

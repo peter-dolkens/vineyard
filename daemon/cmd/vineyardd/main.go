@@ -168,6 +168,9 @@ func cmdInit(args []string) error {
 }
 
 func cmdRun() error {
+	if service.HandOffToLauncher() {
+		return nil // the windowless launcher runs the daemon now; see HandOffToLauncher
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config (run `vineyardd init` first): %w", err)
@@ -219,7 +222,7 @@ func cmdRun() error {
 		Self:        cfg.MachineID,
 		Name:        cfg.Name,
 		LogFile:     service.LogFile(),
-		Restart:     service.Restart,
+		Restart:     service.RestartSelf,
 		DevicesFile: config.Path("web-devices.json"),
 		Logf:        logger.Printf,
 	})
@@ -253,6 +256,11 @@ func cmdRun() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	service.WatchLauncher(func() {
+		logger.Printf("launcher exited (scheduled task ended); shutting down")
+		stop()
+	})
+	defer service.WritePIDFile()()
 	logger.Printf("vineyardd %s starting (config %s)", Version, config.Dir())
 	return node.Run(ctx)
 }
