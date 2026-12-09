@@ -243,7 +243,12 @@ export class ChatHost {
           break;
         }
         case 'respond':
-          await this.deps.api.request('respond', machine.id, { sessionId: agent.sessionId, requestId: m.requestId, response: m.response }, 20_000);
+          try {
+            await this.deps.api.request('respond', machine.id, { sessionId: agent.sessionId, requestId: m.requestId, response: m.response }, 20_000);
+          } catch (err) {
+            this.post({ type: 'respondFailed', requestId: m.requestId });
+            throw err;
+          }
           break;
         case 'interrupt':
           await this.deps.api.request('interrupt', machine.id, { sessionId: agent.sessionId }, 10_000);
