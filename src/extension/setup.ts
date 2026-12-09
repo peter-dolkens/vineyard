@@ -338,14 +338,18 @@ export class Setup {
     }
   }
 
-  async restartDaemon(m: MachineView): Promise<void> {
-    if (m.local) {
+  /** Restart this machine's daemon. Needs no connection, so it is what the "cannot reach" view runs. */
+  async restartLocalDaemon(): Promise<void> {
+    await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Vineyard: restarting the daemon' }, async () => {
       const r = await run(this.localBinary(), ['restart'], { log: this.log, timeoutMs: 30_000 });
       const err = failed(r);
       if (err) throw new Error(err);
-      this.client.reconnectNow();
-      return;
-    }
+    });
+    this.client.reconnectNow();
+  }
+
+  async restartDaemon(m: MachineView): Promise<void> {
+    if (m.local) return this.restartLocalDaemon();
     const r = await ssh({ host: m.host }, '~/.vineyard/bin/vineyardd restart || powershell -NoProfile -Command "& $HOME\\.vineyard\\bin\\vineyardd.exe restart"', { log: this.log, timeoutMs: 30_000 });
     const err = failed(r);
     if (err) throw new Error(err);
