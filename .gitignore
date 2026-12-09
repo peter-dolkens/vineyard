@@ -5,3 +5,4 @@ bin/
 .DS_Store
 .env
 daemon/internal/web/static/build/
+daemon/internal/service/launcher/*.exe
