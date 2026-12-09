@@ -32,6 +32,8 @@ type ToWebview =
   | { type: 'sendFailed' }
   /** The daemon refused a stopTask; the Agent map's row leaves its spinner. */
   | { type: 'taskStopFailed'; taskId: string }
+  /** The daemon did not take an answer to a pending request; its card takes input again. */
+  | { type: 'respondFailed'; requestId: string }
   /** The daemon could not move a tool call to the background; its link comes back. */
   | { type: 'backgroundFailed'; toolUseId: string };
 
@@ -202,7 +204,12 @@ class ChatPanel {
           break;
         }
         case 'respond':
-          await this.fleet.client.request('respond', this.machine.id, { sessionId: this.agent.sessionId, requestId: m.requestId, response: m.response }, 20_000);
+          try {
+            await this.fleet.client.request('respond', this.machine.id, { sessionId: this.agent.sessionId, requestId: m.requestId, response: m.response }, 20_000);
+          } catch (err) {
+            this.post({ type: 'respondFailed', requestId: m.requestId });
+            throw err;
+          }
           break;
         case 'interrupt':
           await this.fleet.client.request('interrupt', this.machine.id, { sessionId: this.agent.sessionId }, 10_000);

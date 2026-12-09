@@ -1128,8 +1128,20 @@ function escapeHtml(s: string): string {
 // these, not on words, keeps a session that merely talks about logins from asking to sign in.
 const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed']);
 
+/**
+ * The card on screen for a pending request, kept while the same request is pending. Every agent
+ * update re-renders the cards (a state or status change, a daemon heartbeat), and rebuilding this
+ * one would wipe what the user has picked or typed so far: the options of a multi-question card,
+ * plan feedback, an elicitation form. It is left in the DOM untouched, so focus and the on-screen
+ * keyboard stay put too.
+ */
+let pendingCard: { requestId: string; el: HTMLElement; more: HTMLElement } | undefined;
+
 function renderCards() {
-  cardsEl.innerHTML = '';
+  const pending = agent && machine && agent.managed && !agent.managed.exited ? agent.managed.pending : undefined;
+  const keep = pending && pendingCard?.requestId === pending.requestId && pendingCard.el.parentElement === cardsEl ? pendingCard : undefined;
+  for (const c of [...cardsEl.children]) if (c !== keep?.el) c.remove();
+  if (!keep) pendingCard = undefined;
   if (!agent || !machine) return;
   if (agent.alive && agent.apiError && AUTH_ERRORS.has(agent.apiError)) {
     const c = el('div', 'card auth');
@@ -1139,10 +1151,18 @@ function renderCards() {
     const b = el('button', 'primary', `Sign in on ${machine.name} from here`);
     b.onclick = () => vscode.postMessage({ type: 'login' });
     c.appendChild(b);
-    cardsEl.appendChild(c);
+    cardsEl.prepend(c);
   }
-  const pending = agent.managed && !agent.managed.exited ? agent.managed.pending : undefined;
   if (pending) {
+    // Several can be outstanding at once (two subagents asking to run a command). They are answered
+    // one card at a time, oldest first; the next takes this one's place.
+    const more = agent.managed?.pendingMore ?? 0;
+    const moreText = more === 1 ? 'One more request is waiting behind this one.' : `${more} more requests are waiting behind this one.`;
+    if (keep) {
+      keep.more.textContent = moreText;
+      keep.more.hidden = more <= 0;
+      return;
+    }
     const card =
       pending.kind === 'elicitation'
         ? elicitationCard(pending)
@@ -1151,11 +1171,11 @@ function renderCards() {
           : pending.toolName === 'ExitPlanMode'
             ? planCard(pending)
             : permissionCard(pending);
-    // Several can be outstanding at once (two subagents asking to run a command). They are answered
-    // one card at a time, oldest first; the next takes this one's place.
-    const more = agent.managed?.pendingMore ?? 0;
-    if (more > 0) card.appendChild(el('div', 'card-hint', more === 1 ? 'One more request is waiting behind this one.' : `${more} more requests are waiting behind this one.`));
+    const moreEl = el('div', 'card-hint', moreText);
+    moreEl.hidden = more <= 0;
+    card.appendChild(moreEl);
     cardsEl.appendChild(card);
+    pendingCard = { requestId: pending.requestId, el: card, more: moreEl };
     return;
   }
   if (blockedLongEnough()) {
@@ -1578,6 +1598,13 @@ window.addEventListener('message', (ev) => {
     case 'taskStopFailed':
       bar.taskStopFailed(m.taskId);
       break;
+    case 'respondFailed':
+      // The answer never reached the session: the card (kept, answers and all) takes input again.
+    {
+      const shown = pendingCard;
+      if (shown && shown.requestId === m.requestId) shown.el.classList.remove('busy');
+      break;
+    }
   }
 });
 
