@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,7 +100,7 @@ func TestDialPeerMovesPastAStalledAddress(t *testing.T) {
 	}()
 
 	began := time.Now()
-	tc, used, err := dialPeer([]string{stall.Addr().String(), good.Addr().String()}, cliTLS)
+	tc, used, err := dialPeer("", []string{stall.Addr().String(), good.Addr().String()}, cliTLS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +112,7 @@ func TestDialPeerMovesPastAStalledAddress(t *testing.T) {
 		t.Fatalf("took %s; the stalled address held up the dial", took)
 	}
 
-	if _, _, err := dialPeer([]string{"127.0.0.1:1"}, cliTLS); err == nil {
+	if _, _, err := dialPeer("", []string{"127.0.0.1:1"}, cliTLS); err == nil {
 		t.Fatal("dial to a closed port succeeded")
 	}
 }
@@ -209,4 +210,39 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
+}
+
+// An address where another member answers (a VM seen at its host's NAT addresses, which reach the
+// host's own daemon) must count as failed, so the dial moves on and never promotes that address.
+func TestDialPeerSkipsAnAddressWhereAnotherMemberAnswers(t *testing.T) {
+	newTestNode(t, "atelier")
+	srvTLS, cliTLS, err := FleetTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = c.(*tls.Conn).Handshake() }()
+		}
+	}()
+	addr := ln.Addr().String()
+
+	tc, _, err := dialPeer("atelier", []string{addr}, cliTLS)
+	if err != nil {
+		t.Fatalf("dial to the member that answers: %v", err)
+	}
+	tc.Close()
+	_, _, err = dialPeer("orchard", []string{addr}, cliTLS)
+	if err == nil || !strings.Contains(err.Error(), "reached atelier instead") {
+		t.Fatalf("dial for orchard reaching atelier: err = %v", err)
+	}
 }

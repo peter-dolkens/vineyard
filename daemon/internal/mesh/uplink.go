@@ -237,7 +237,7 @@ func (n *Node) linkTo(m *peerState) (l *link, own bool, err error) {
 	}
 	addrs := append([]string(nil), m.addrs...)
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(addrs)
+	raw, _, err := n.dialAddrs(m.id, addrs)
 	if err != nil {
 		return nil, false, err
 	}
@@ -292,7 +292,7 @@ func (n *Node) answerDialback(l *link, r protocol.Request) {
 	}
 	n.mu.Unlock()
 	res := protocol.DialbackResult{}
-	if raw, _, err := n.dialAddrs(addrs); err == nil {
+	if raw, _, err := n.dialAddrs(l.peerID, addrs); err == nil {
 		err := writeLine(raw, protocol.Probe{T: "probe", Nonce: a.Nonce})
 		// Give the line a moment to land before closing, so the asker sees the nonce.
 		time.Sleep(100 * time.Millisecond)
