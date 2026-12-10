@@ -312,7 +312,7 @@ func RestartSelf() error {
 func Restart() error {
 	switch runtime.GOOS {
 	case "darwin":
-		return run("launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d/%s", os.Getuid(), Label))
+		return restartLaunchd()
 	case "linux":
 		return run("systemctl", "--user", "restart", "vineyardd.service")
 	case "windows":
@@ -365,15 +365,61 @@ func installLaunchd(bin string) (string, error) {
 		return "", err
 	}
 	target := fmt.Sprintf("gui/%d", os.Getuid())
-	_ = run("launchctl", "bootout", target+"/"+Label) // ignore: may not be loaded
-	if err := run("launchctl", "bootstrap", target, plist); err != nil {
+	service := target + "/" + Label
+	_ = run("launchctl", "bootout", service) // ignore: may not be loaded
+	// bootout can return while launchd is still removing the old job (it waits for the daemon to stop).
+	// A bootstrap in that window fails, `load -w` then only marks the job enabled, and launchd finishes
+	// the removal: nothing is loaded and the daemon stays down until someone installs again.
+	waitLaunchdGone(service, 20*time.Second)
+	var err error
+	for i := 0; i < 5; i++ {
+		if err = run("launchctl", "bootstrap", target, plist); err == nil {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	if err != nil {
 		// Over SSH without a GUI session `bootstrap gui/…` can fail; the legacy verb usually still works.
 		if err2 := run("launchctl", "load", "-w", plist); err2 != nil {
 			return "", fmt.Errorf("%v (fallback: %v)", err, err2)
 		}
 	}
-	_ = run("launchctl", "kickstart", "-k", target+"/"+Label)
+	_ = run("launchctl", "kickstart", "-k", service)
+	if !launchdLoaded(service) {
+		return "", fmt.Errorf("launchd agent %s did not load (bootstrap: %v)", Label, err)
+	}
 	return "launchd agent " + Label + " installed and started", nil
+}
+
+// launchdLoaded reports whether the agent is loaded, in the GUI domain or (over SSH) the caller's own.
+func launchdLoaded(service string) bool {
+	return run("launchctl", "print", service) == nil || run("launchctl", "list", Label) == nil
+}
+
+func waitLaunchdGone(service string, timeout time.Duration) {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(250 * time.Millisecond) {
+		if run("launchctl", "print", service) != nil {
+			return
+		}
+	}
+}
+
+// restartLaunchd bounces the agent, loading it again when it is not loaded at all (an install that
+// failed halfway leaves it so, and kickstart cannot start a job launchd does not know).
+func restartLaunchd() error {
+	target := fmt.Sprintf("gui/%d", os.Getuid())
+	err := run("launchctl", "kickstart", "-k", target+"/"+Label)
+	if err == nil {
+		return nil
+	}
+	plist := launchdPlistPath()
+	if _, statErr := os.Stat(plist); statErr != nil {
+		return err
+	}
+	if err2 := run("launchctl", "bootstrap", target, plist); err2 != nil {
+		return fmt.Errorf("%v; bootstrap: %v", err, err2)
+	}
+	return nil
 }
 
 // ---- Linux ---------------------------------------------------------------------------------------
