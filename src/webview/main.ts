@@ -1228,6 +1228,13 @@ function questionCard(p: Pending): HTMLElement {
     if (q.header) wrap.appendChild(el('div', 'q-header', String(q.header)));
     wrap.appendChild(el('div', 'q-text', String(q.question ?? '')));
     const opts = el('div', 'options');
+    // A multi-select answer is the ticked options plus anything typed under Other.
+    const collectMulti = () => {
+      const picked = [...opts.querySelectorAll('.option.selected .opt-label')].map((x) => x.textContent ?? '');
+      if (other.value.trim()) picked.push(other.value.trim());
+      if (picked.length) answers[q.question] = picked.join(', ');
+      else delete answers[q.question];
+    };
     for (const o of q.options ?? []) {
       const b = el('button', 'option');
       b.appendChild(el('span', 'opt-label', String(o.label ?? '')));
@@ -1235,7 +1242,7 @@ function questionCard(p: Pending): HTMLElement {
       b.onclick = () => {
         if (q.multiSelect) {
           b.classList.toggle('selected');
-          answers[q.question] = [...opts.querySelectorAll('.option.selected .opt-label')].map((x) => x.textContent ?? '').join(', ');
+          collectMulti();
         } else {
           for (const x of opts.querySelectorAll('.option')) x.classList.remove('selected');
           b.classList.add('selected');
@@ -1249,18 +1256,22 @@ function questionCard(p: Pending): HTMLElement {
     other.placeholder = 'Other…';
     other.onkeydown = (ev) => {
       if (ev.key === 'Enter' && other.value.trim()) {
-        answers[q.question] = other.value.trim();
+        if (q.multiSelect) collectMulti();
+        else answers[q.question] = other.value.trim();
         if (qs.length === 1) submit();
       }
     };
     other.oninput = () => {
-      if (other.value.trim()) answers[q.question] = other.value.trim();
+      if (q.multiSelect) collectMulti();
+      else if (other.value.trim()) answers[q.question] = other.value.trim();
     };
     opts.appendChild(other);
     wrap.appendChild(opts);
     card.appendChild(wrap);
   }
-  if (qs.length > 1) {
+  // A lone single-choice question is answered by tapping an option. Several questions, or one that
+  // takes several choices, need a button: tapping a multi-select option only ticks it.
+  if (qs.length > 1 || qs.some((q) => q.multiSelect)) {
     const b = el('button', 'primary', 'Answer');
     b.onclick = submit;
     card.appendChild(b);
