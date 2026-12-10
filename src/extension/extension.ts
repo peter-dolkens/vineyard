@@ -116,6 +116,9 @@ export function activate(context: vscode.ExtensionContext): void {
     if (m) await setup.removeMachine(m);
   });
   cmd('vineyard.restartDaemon', async (node?: Node) => {
+    // From the "cannot reach the local daemon" view (or the palette while disconnected): there is no
+    // fleet to pick from, and the local daemon is the one that needs restarting.
+    if (!node && client.state !== 'connected') return setup.restartLocalDaemon();
     const m = await machineOf(node);
     if (m) await setup.restartDaemon(m);
   });

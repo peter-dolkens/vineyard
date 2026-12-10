@@ -17,6 +17,13 @@ for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 linux/386 window
   os="${target%/*}"; arch="${target#*/}"
   ext=""; [ "$os" = windows ] && ext=".exe"
   echo "building $os/$arch"
+  # Windows builds embed the windowless launcher their logon task runs (see internal/service/launcher).
+  launcher=internal/service/launcher/vineyardd-launcher.exe
+  rm -f "$launcher"
+  if [ "$os" = windows ]; then
+    CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -H windowsgui" -o "$launcher" ./cmd/vineyardd-launcher
+  fi
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.Version=$VERSION" -o "$OUT/vineyardd-$os-$arch$ext" ./cmd/vineyardd
+  rm -f "$launcher"
 done
 ls -la "$OUT"

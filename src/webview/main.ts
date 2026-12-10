@@ -58,7 +58,7 @@ interface Agent {
   pendingTools: { id: string; name: string; summary?: string }[];
   subagents?: Subagent[];
   tasks?: BackgroundTask[];
-  managed?: { exited: boolean; compacting?: boolean; pending?: Pending; pendingMore?: number; turns: number; costUsd?: number; lastError?: string; permissionMode?: string; bypassAvailable?: boolean; model?: string; effort?: string; models?: ModelInfo[]; commands?: CommandInfo[]; account?: string; accountOrg?: string; accountPlan?: string; usage?: Usage };
+  managed?: { exited: boolean; compacting?: boolean; pending?: Pending; pendingMore?: number; turns: number; costUsd?: number; lastError?: string; permissionMode?: string; bypassAvailable?: boolean; model?: string; effort?: string; models?: ModelInfo[]; commands?: CommandInfo[]; account?: string; accountOrg?: string; accountPlan?: string; usage?: Usage; foreground?: { toolUseId: string }[] };
 }
 interface MachineInfo {
   id: string;
@@ -86,6 +86,7 @@ const STATE_ICON: Record<string, string> = {
   thinking: 'lightbulb',
   tool: 'tools',
   shell: 'terminal',
+  background: 'server-process',
   idle: 'circle-large-filled',
   done: 'pass',
   exited: 'circle-slash',
@@ -99,6 +100,7 @@ let agent: Agent | undefined;
 let machine: MachineInfo | undefined;
 const seen = new Set<string>();
 const toolRows = new Map<string, HTMLElement>(); // tool_use_id → details row
+const backgrounding = new Set<string>(); // tool_use ids asked to move to the background, not yet moved
 const toolNames = new Map<string, string>();
 let currentTurn: HTMLElement | undefined;
 /** Every transcript entry shown, oldest first: drawn again whole when an older page arrives. */
@@ -945,6 +947,46 @@ function renderQueuedPrompt(att: any, time: string) {
   startTurn(cross ? cross.text : t, time, !!cross, images, 'read mid-turn');
 }
 
+/**
+ * "Run in background" under each running tool call the session could move there: Claude Code lists
+ * it once it has registered the call as a foreground task (ManagedInfo.foreground). The link goes
+ * when the call is moved, finishes, or the session stops being one Vineyard runs. refresh redraws
+ * links that were left waiting on an answer.
+ */
+function syncRunInBackground(refresh = false) {
+  const live = !!agent?.managed && !agent.managed.exited && agent.alive;
+  const fg = new Set(live ? (agent!.managed!.foreground ?? []).map((f) => f.toolUseId) : []);
+  for (const [id, row] of toolRows) {
+    let link = row.nextElementSibling?.classList.contains('run-bg') ? (row.nextElementSibling as HTMLButtonElement) : undefined;
+    const want = fg.has(id) && !!row.querySelector('.tool-status.running');
+    if (!want) {
+      link?.remove();
+      backgrounding.delete(id);
+      continue;
+    }
+    if (link && refresh) {
+      link.remove();
+      link = undefined;
+    }
+    if (link) continue;
+    const btn = el('button', 'run-bg') as HTMLButtonElement;
+    btn.type = 'button';
+    const waiting = backgrounding.has(id);
+    btn.disabled = waiting;
+    btn.innerHTML = `<i class="codicon codicon-${waiting ? 'loading codicon-modifier-spin' : 'debug-step-out'}"></i>`;
+    btn.appendChild(document.createTextNode(waiting ? ' Moving to the background…' : ' Run in background'));
+    btn.title = 'Let the turn carry on while this keeps running; the agent is told when it finishes (Ctrl+B in Claude Code)';
+    btn.onclick = (ev) => {
+      ev.stopPropagation();
+      if (backgrounding.has(id)) return;
+      backgrounding.add(id);
+      vscode.postMessage({ type: 'backgroundTask', toolUseId: id });
+      syncRunInBackground(true);
+    };
+    row.insertAdjacentElement('afterend', btn);
+  }
+}
+
 function ioBlock(label: string, text: string, cls: string): HTMLElement {
   const wrap = el('div', `io ${cls}`);
   wrap.appendChild(el('span', 'io-label', label));
@@ -973,7 +1015,7 @@ function renderHeader() {
   icon.className = `state-dot state-${st}`;
   icon.innerHTML = `<i class="codicon codicon-${delegating ? 'hubot' : STATE_ICON[st] ?? 'circle-outline'}"></i>`;
   const bits = [agent.alive ? shownStateLabel(agent) : STATE_LABEL.exited];
-  if (agent.stateDetail && st !== 'idle' && !delegating) bits.push(agent.stateDetail);
+  if (agent.stateDetail && st !== 'idle' && st !== 'background' && !delegating) bits.push(agent.stateDetail);
   // Model, effort, mode and context size live in the toolbar under the message box.
   const meta: string[] = [`${machine.name} · ${agent.workspacePath.split(/[\\/]/).filter(Boolean).pop() ?? ''}`];
   if (agent.gitBranch) meta.push(agent.gitBranch);
@@ -1087,8 +1129,20 @@ function escapeHtml(s: string): string {
 // these, not on words, keeps a session that merely talks about logins from asking to sign in.
 const AUTH_ERRORS = new Set(['authentication_failed', 'oauth_org_not_allowed']);
 
+/**
+ * The card on screen for a pending request, kept while the same request is pending. Every agent
+ * update re-renders the cards (a state or status change, a daemon heartbeat), and rebuilding this
+ * one would wipe what the user has picked or typed so far: the options of a multi-question card,
+ * plan feedback, an elicitation form. It is left in the DOM untouched, so focus and the on-screen
+ * keyboard stay put too.
+ */
+let pendingCard: { requestId: string; el: HTMLElement; more: HTMLElement } | undefined;
+
 function renderCards() {
-  cardsEl.innerHTML = '';
+  const pending = agent && machine && agent.managed && !agent.managed.exited ? agent.managed.pending : undefined;
+  const keep = pending && pendingCard?.requestId === pending.requestId && pendingCard.el.parentElement === cardsEl ? pendingCard : undefined;
+  for (const c of [...cardsEl.children]) if (c !== keep?.el) c.remove();
+  if (!keep) pendingCard = undefined;
   if (!agent || !machine) return;
   if (agent.alive && agent.apiError && AUTH_ERRORS.has(agent.apiError)) {
     const c = el('div', 'card auth');
@@ -1098,10 +1152,18 @@ function renderCards() {
     const b = el('button', 'primary', `Sign in on ${machine.name} from here`);
     b.onclick = () => vscode.postMessage({ type: 'login' });
     c.appendChild(b);
-    cardsEl.appendChild(c);
+    cardsEl.prepend(c);
   }
-  const pending = agent.managed && !agent.managed.exited ? agent.managed.pending : undefined;
   if (pending) {
+    // Several can be outstanding at once (two subagents asking to run a command). They are answered
+    // one card at a time, oldest first; the next takes this one's place.
+    const more = agent.managed?.pendingMore ?? 0;
+    const moreText = more === 1 ? 'One more request is waiting behind this one.' : `${more} more requests are waiting behind this one.`;
+    if (keep) {
+      keep.more.textContent = moreText;
+      keep.more.hidden = more <= 0;
+      return;
+    }
     const card =
       pending.kind === 'elicitation'
         ? elicitationCard(pending)
@@ -1110,11 +1172,11 @@ function renderCards() {
           : pending.toolName === 'ExitPlanMode'
             ? planCard(pending)
             : permissionCard(pending);
-    // Several can be outstanding at once (two subagents asking to run a command). They are answered
-    // one card at a time, oldest first; the next takes this one's place.
-    const more = agent.managed?.pendingMore ?? 0;
-    if (more > 0) card.appendChild(el('div', 'card-hint', more === 1 ? 'One more request is waiting behind this one.' : `${more} more requests are waiting behind this one.`));
+    const moreEl = el('div', 'card-hint', moreText);
+    moreEl.hidden = more <= 0;
+    card.appendChild(moreEl);
     cardsEl.appendChild(card);
+    pendingCard = { requestId: pending.requestId, el: card, more: moreEl };
     return;
   }
   if (blockedLongEnough()) {
@@ -1492,11 +1554,17 @@ window.addEventListener('message', (ev) => {
       agent = m.agent;
       machine = m.machine;
       renderHeader();
+      syncRunInBackground();
+      break;
+    case 'backgroundFailed':
+      backgrounding.delete(m.toolUseId);
+      syncRunInBackground(true);
       break;
     case 'entries':
       if (m.reset) resetLog();
       for (const e of m.entries) show(e);
       keepEchoesLast();
+      syncRunInBackground();
       if (!infoEl.hidden) renderInfo();
       bar.render(agent, machine, barStats()); // cache and subagent pills follow the transcript
       afterAppend();
@@ -1531,6 +1599,13 @@ window.addEventListener('message', (ev) => {
     case 'taskStopFailed':
       bar.taskStopFailed(m.taskId);
       break;
+    case 'respondFailed':
+      // The answer never reached the session: the card (kept, answers and all) takes input again.
+    {
+      const shown = pendingCard;
+      if (shown && shown.requestId === m.requestId) shown.el.classList.remove('busy');
+      break;
+    }
   }
 });
 
