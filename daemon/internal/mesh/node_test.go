@@ -1,6 +1,9 @@
 package mesh
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"log"
@@ -116,10 +119,8 @@ func TestDuplicateLinkKeepsOriginal(t *testing.T) {
 // by the next reconcile tick.
 func TestDialStaysMarkedUntilHandshakeEnds(t *testing.T) {
 	n := newTestNode(t, "zebra")
-	srvTLS, _, err := FleetTLS()
-	if err != nil {
-		t.Fatal(err)
-	}
+	srvTLS := memberServerTLS(t, n, "apple")
+	var err error
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", srvTLS)
 	if err != nil {
 		t.Fatal(err)
@@ -172,4 +173,37 @@ func TestDialStaysMarkedUntilHandshakeEnds(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("dialing never cleared after the connection dropped")
+}
+
+// memberServerTLS is a server config presenting a certificate for machine id, vouched for by n, so a
+// listener in a test answers as that member (a dial checks who answers).
+func memberServerTLS(t *testing.T, n *Node, id string) *tls.Config {
+	t.Helper()
+	srv, _, err := FleetTLS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := config.LoadMachine(n.opts.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chainPEM, err := m.Issue(id, &key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain, err := config.ParseCerts(chainPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := tls.Certificate{PrivateKey: key}
+	for _, c := range chain {
+		cert.Certificate = append(cert.Certificate, c.Raw)
+	}
+	srv = srv.Clone()
+	srv.Certificates = []tls.Certificate{cert}
+	return srv
 }

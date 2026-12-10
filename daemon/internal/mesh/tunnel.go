@@ -146,7 +146,7 @@ func (n *Node) askRelay(r *peerState, target string) (net.Conn, error) {
 	n.mu.Lock()
 	addrs := append([]string(nil), r.addrs...)
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(addrs)
+	raw, _, err := n.dialAddrs(r.id, addrs)
 	if err != nil {
 		return nil, err
 	}
@@ -214,7 +214,7 @@ func (n *Node) handleTunnel(raw net.Conn, rd *bufio.Reader, t protocol.Tunnel) {
 	// Leg 2, first choice: dial the target ourselves.
 	var far legConn
 	if len(addrs) > 0 {
-		if tc, used, err := n.dialAddrs(addrs); err == nil {
+		if tc, used, err := n.dialAddrs(t.Target, addrs); err == nil {
 			if err := writeLine(tc, protocol.Tunnel{T: "tunnel-in", ID: t.ID, From: t.From, Relay: n.cfg.MachineID}); err == nil {
 				far = legConn{raw: tc, rd: bufio.NewReaderSize(tc, firstLineMax)}
 				n.logf("relay %s -> %s: dialled %s", t.From, t.Target, used)
@@ -292,7 +292,7 @@ func (n *Node) callBack(relayID string, t protocol.Tunnel) {
 		addrs = append(addrs, r.addrs...)
 	}
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(addrs)
+	raw, _, err := n.dialAddrs(relayID, addrs)
 	if err != nil {
 		n.logf("relay callback to %s for %s failed: %v", relayID, t.From, err)
 		return

@@ -356,7 +356,12 @@ func (n *Node) acceptOne(raw net.Conn) {
 // over the next, the first fleet-authenticated connection wins, and any that complete afterwards
 // are closed. A machine whose primary answers costs one connection; a dead primary costs a quarter
 // of a second instead of a whole dial timeout.
-func dialPeer(addrs []string, tcfg *tls.Config) (*tls.Conn, string, error) {
+//
+// want is the machine the caller means to reach. An address where another member answers counts as
+// failed, so the next one is tried: a VM behind its host's NAT (Parallels shared networking) is seen
+// by the fleet at the host's addresses, and dialling those reaches the host, or ourselves on the host.
+// "" accepts any member.
+func dialPeer(want string, addrs []string, tcfg *tls.Config) (*tls.Conn, string, error) {
 	if len(addrs) == 0 {
 		return nil, "", errors.New("no addresses to dial")
 	}
@@ -376,6 +381,12 @@ func dialPeer(addrs []string, tcfg *tls.Config) (*tls.Conn, string, error) {
 		go func() {
 			d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: dialTimeout}, Config: tcfg}
 			c, err := d.DialContext(ctx, "tcp", a)
+			if err == nil && want != "" {
+				if id, _, ierr := identityOf(c.(*tls.Conn).ConnectionState()); ierr == nil && id.id != "" && id.id != want {
+					c.Close()
+					err = fmt.Errorf("reached %s instead", id.id)
+				}
+			}
 			if err != nil {
 				failed <- struct{}{}
 				results <- result{addr: a, err: err}
@@ -419,18 +430,18 @@ func dialPeer(addrs []string, tcfg *tls.Config) (*tls.Conn, string, error) {
 }
 
 // dialAddrs is dialPeer from this node, honouring the test-only dialFilter.
-func (n *Node) dialAddrs(addrs []string) (*tls.Conn, string, error) {
+func (n *Node) dialAddrs(want string, addrs []string) (*tls.Conn, string, error) {
 	if n.dialFilter != nil {
 		addrs = n.dialFilter(addrs)
 	}
-	return dialPeer(addrs, n.client())
+	return dialPeer(want, addrs, n.client())
 }
 
 func (n *Node) dial(p *peerState) {
 	n.mu.Lock()
 	candidates := append([]string(nil), p.addrs...)
 	n.mu.Unlock()
-	raw, used, err := n.dialAddrs(candidates)
+	raw, used, err := n.dialAddrs(p.id, candidates)
 	var conn net.Conn = raw
 	via := ""
 	if err != nil {
@@ -940,7 +951,7 @@ func (n *Node) probeDirect(p *peerState) {
 	p.probing = true
 	addrs := append([]string(nil), p.addrs...)
 	n.mu.Unlock()
-	raw, used, err := n.dialAddrs(addrs)
+	raw, used, err := n.dialAddrs(p.id, addrs)
 	n.mu.Lock()
 	p.probing = false
 	if err != nil {
