@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'sha256-SQG4TjsJJeJ2rsHGRMsr+dpDOHR9NHtQ2qdevxXgMsM='; connect-src 'self'; frame-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
@@ -18,7 +18,9 @@
 <title>Vineyard</title>
 </head>
 <body>
-<div id="root"><p class="nobuild" style="font-family:system-ui;padding:60px 24px;text-align:center">Loading Vineyard…<br><br><small>If this stays, this vineyardd was built without the web app: run <code>npm install && sh scripts/build-daemon.sh</code>.</small></p></div>
+<div id="root"><div class="nobuild" style="font-family:system-ui;padding:60px 24px;text-align:center"><p class="loading">Loading Vineyard…</p><div class="failed" hidden><p>Vineyard did not load.</p><p><button type="button">Reload</button></p><p><small>If this keeps happening, this vineyardd may have been built without the web app: run <code>npm install && sh scripts/build-daemon.sh</code>.</small></p></div></div></div>
+<!-- If build/app.js fails (e.g. an access proxy answered it with a login redirect) or never runs, reload once; the hash in the CSP above must match this script. -->
+<script>(function(){var k='vineyard-boot-retry';function stuck(){var n=document.querySelector('#root .nobuild');if(!n)return;var t=0;try{t=+sessionStorage.getItem(k)||0}catch(e){}if(Date.now()-t>30000){try{sessionStorage.setItem(k,String(Date.now()))}catch(e){}location.reload();return}n.querySelector('.loading').hidden=true;n.querySelector('.failed').hidden=false;n.querySelector('button').onclick=function(){location.reload()}}addEventListener('error',function(e){var t=e.target;if(t&&t.tagName==='SCRIPT')stuck()},true);addEventListener('load',stuck)})();</script>
 <script src="build/app.js"></script>
 </body>
 </html>

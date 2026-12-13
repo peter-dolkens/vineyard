@@ -2,11 +2,14 @@ package web
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -432,4 +435,22 @@ func TestInfoRenewsTheCookie(t *testing.T) {
 		}
 	}
 	t.Fatalf("no renewed 30-day cookie: %v", res.Cookies())
+}
+
+// The page's one inline script (the boot retry) runs only if the CSP carries its exact hash.
+func TestIndexInlineScriptHashInCSP(t *testing.T) {
+	b, err := embedded.ReadFile("static/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(b)
+	m := regexp.MustCompile(`<script>([\s\S]*?)</script>`).FindAllStringSubmatch(page, -1)
+	if len(m) != 1 {
+		t.Fatalf("want one inline script, found %d", len(m))
+	}
+	sum := sha256.Sum256([]byte(m[0][1]))
+	want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+	if !strings.Contains(page, "script-src 'self' "+want+";") {
+		t.Fatalf("CSP script-src lacks %s", want)
+	}
 }
