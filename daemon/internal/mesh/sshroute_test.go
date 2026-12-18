@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +39,13 @@ func TestHelperSSH(t *testing.T) {
 	c, err := net.Dial("tcp", target)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "channel 0: open failed: connect failed: %v\n", err)
+		os.Exit(255)
+	}
+	if route == "drops" { // carries the link for a moment, then gives up the way ssh does
+		go func() { _, _ = io.Copy(c, os.Stdin) }()
+		go func() { _, _ = io.Copy(os.Stdout, c) }()
+		time.Sleep(time.Second)
+		fmt.Fprintln(os.Stderr, "Timeout, server bastion not responding.")
 		os.Exit(255)
 	}
 	go func() { _, _ = io.Copy(c, os.Stdin); c.Close() }()
@@ -311,3 +320,32 @@ func TestSSHRouteLinkIsSSHAtBothEnds(t *testing.T) {
 		return linkVia(atelier, "falcon") == "ssh:home-bastion" && linkVia(falcon, "atelier") == "ssh:home-bastion"
 	})
 }
+
+// When the ssh under a link gives up, the log says why (its exit and last words), not just "EOF".
+func TestSSHRouteLogsWhyALinkEnded(t *testing.T) {
+	newMeshDir(t)
+	falcon, falconAddr := meshNode(t, "falcon")
+	atelier, _ := meshNode(t, "atelier")
+	var logs strings.Builder
+	var mu sync.Mutex
+	atelier.opts.Log = log.New(writerFunc(func(p []byte) (int, error) { mu.Lock(); defer mu.Unlock(); return logs.Write(p) }), "", 0)
+	runNodes(t, falcon)
+	fakeSSH(atelier, "drops")
+	sshLogAfter.Store(int64(time.Nanosecond))
+	defer sshLogAfter.Store(0)
+	tc, _, err := atelier.dialSSH("falcon", atelier.sshRoutes(), []string{falconAddr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tc.Close()
+	waitFor(t, "the reason in the log", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return strings.Contains(logs.String(), "ssh route drops to "+falconAddr+" exited (exit status 255)") &&
+			strings.Contains(logs.String(), "Timeout, server bastion not responding.")
+	})
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
