@@ -403,8 +403,22 @@ is embedded in the binary, built from `src/web` by esbuild into `daemon/internal
 | MCP elicitations | answer in the originating UI | form from the server's schema, or a link to open; Decline / Cancel |
 | Interrupt / stop | no | yes |
 | Run a tool call in the background | no | *Run in background* under a running Bash command or subagent, once Claude Code lists it as a foreground task (`task_started`, `is_backgrounded: false`); Claude Code's `background_tasks` control request, as Ctrl+B in the terminal |
-| Lifetime | independent | child of the daemon; ends if the daemon restarts |
+| Lifetime | independent | child of the daemon; an upgrade, the web app's Restart or `vineyardd restart` resumes it in the new daemon (see below), any other daemon restart ends it |
 | Becoming managed | *Take Over Session*: process ended, same session resumed as a daemon child; a pending question is asked again in the chat | — |
+
+**Resuming after a restart.** Just before an upgrade's installer runs, the web app's Restart, or
+`vineyardd restart` (which asks the running daemon over the local viewer socket, op `saveresume`), the
+daemon writes its running managed sessions to `~/.vineyard/resume.json`: session id, cwd, pid,
+whether it was launched able to bypass permissions, its current permission mode, the tools it was
+launched pre-approving, and the AskUserQuestion it is blocked on. The next
+daemon reads the file once, removes it, ignores it if it is more than 10 minutes old, waits up to 8 s
+for each old process to be gone, and resumes each session as a managed child the way a takeover does
+(Claude Code restores the session's model and effort; the permission mode and pre-approved tools
+are passed again; a pending question comes back as a `recovered` request). A
+session that was mid-turn (working, thinking, running a tool or waiting on a permission prompt) is
+then sent one prompt saying Vineyard restarted it, that what was running has stopped, and to carry on;
+an idle one waits for its next prompt. A crash, a reboot or a service stop from outside writes no
+file, so sessions end as before.
 
 ## The settings Vineyard's sessions run with
 

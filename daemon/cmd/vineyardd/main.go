@@ -52,7 +52,7 @@ Usage:
   vineyardd run          Run in the foreground (this is what the service runs).
   vineyardd install      Copy this binary to ~/.vineyard/bin and register a login service.
   vineyardd uninstall    Remove the service.
-  vineyardd restart      Restart the service.
+  vineyardd restart      Restart the service; managed sessions running now are resumed after it.
   vineyardd status       Connect to the local daemon and print the fleet.
   vineyardd probe        Print this machine's snapshot as JSON (no daemon needed).
   vineyardd peer add ID HOST:PORT | peer remove ID | peer list
@@ -97,7 +97,7 @@ func main() {
 		msg, err = service.Uninstall()
 		fmt.Println(msg)
 	case "restart":
-		err = service.Restart()
+		err = cmdRestart()
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "probe":
@@ -225,12 +225,23 @@ func cmdRun() error {
 	authMgr.ClaudeBin = cfg.ClaudeBin
 	// The web app is off unless the fleet's vineyard.webApp setting turned it on (config webApp).
 	webApp := web.NewRunner(web.RunnerOptions{
-		Dial:        func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
-		Version:     Version,
-		Self:        cfg.MachineID,
-		Name:        cfg.Name,
-		LogFile:     service.LogFile(),
-		Restart:     service.RestartSelf,
+		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
+		Version: Version,
+		Self:    cfg.MachineID,
+		Name:    cfg.Name,
+		LogFile: service.LogFile(),
+		Restart: func() error {
+			if node != nil {
+				node.SaveResume("from the web app")
+			}
+			if err := service.RestartSelf(); err != nil {
+				if node != nil {
+					node.DropResume()
+				}
+				return err
+			}
+			return nil
+		},
 		DevicesFile: config.Path("web-devices.json"),
 		Logf:        logger.Printf,
 		// The mesh at the public address (mesh/public.go); node is set before the app can serve.
@@ -516,6 +527,37 @@ func dialLocalViewer(cfg *config.Config, name string) (*mesh.Conn, error) {
 		return nil, err
 	}
 	return conn, nil
+}
+
+// cmdRestart bounces the service. A running daemon is asked first to record its managed sessions,
+// so the one that starts next resumes them; if it cannot be asked, the restart goes ahead anyway.
+func cmdRestart() error {
+	if cfg, err := config.Load(); err == nil {
+		if conn, err := dialLocalViewer(cfg, "cli"); err == nil {
+			if conn.Send(protocol.Request{T: "req", ID: "resume", Op: "saveresume", Args: json.RawMessage(`{"reason":"from the command line"}`)}) == nil {
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					b, err := conn.Recv(5 * time.Second)
+					if err != nil {
+						break
+					}
+					var res protocol.Response
+					if json.Unmarshal(b, &res) == nil && res.T == "res" && res.ID == "resume" {
+						if !res.OK {
+							fmt.Fprintln(os.Stderr, "sessions will not be resumed:", res.Error)
+						}
+						break
+					}
+				}
+			}
+			conn.Close()
+		}
+	}
+	if err := service.Restart(); err != nil {
+		_ = os.Remove(config.Path("resume.json")) // no restart: nothing to resume
+		return err
+	}
+	return nil
 }
 
 func cmdInvite() error {

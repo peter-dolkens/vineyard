@@ -276,6 +276,7 @@ func (n *Node) Run(ctx context.Context) error {
 	go n.sweeper.Run(true)
 	go n.collectorLoop(ctx)
 	go n.maintenanceLoop(ctx)
+	go n.resumeAfterRestart()
 
 	<-ctx.Done()
 	_ = tlsLn.Close()
@@ -1661,6 +1662,25 @@ func (n *Node) handleRequest(l *link, r protocol.Request) {
 			return
 		}
 		_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: true, Data: data})
+		return
+	}
+	if r.Op == "saveresume" {
+		// `vineyardd restart` asks for this just before it bounces the service, so the sessions this
+		// daemon runs come back (see resume.go). Only from this machine: a recorded list makes the
+		// next restart resume sessions, which is not another machine's call.
+		if l.role != "viewer" || (r.Target != "" && r.Target != n.cfg.MachineID) {
+			_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: false, Error: "only a viewer on this machine may prepare a restart"})
+			return
+		}
+		var a struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(r.Args, &a)
+		if a.Reason == "" {
+			a.Reason = "from the command line"
+		}
+		n.SaveResume(a.Reason)
+		_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: true, Data: json.RawMessage(`{"ok":true}`)})
 		return
 	}
 	if r.Op == "dialback" && l.role == "peer" && (r.Target == "" || r.Target == n.cfg.MachineID) {

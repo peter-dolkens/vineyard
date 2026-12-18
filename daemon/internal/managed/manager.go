@@ -74,6 +74,8 @@ type proc struct {
 	// answered (verified against Claude Code 2.1.273) - and a request we drop blocks that agent for
 	// good: nothing retries it, and Escape is then the only way out.
 	queue []*model.PendingRequest
+	// allowedTools is what the session was launched pre-approving, for a resume after a restart.
+	allowedTools []string
 }
 
 // push, drop and syncPending keep info.Pending on the head of the queue. All three are called with
@@ -297,7 +299,7 @@ func (m *Manager) Spawn(o SpawnOptions) (string, error) {
 		return "", fmt.Errorf("start claude: %w", err)
 	}
 	p := &proc{
-		cmd: cmd, stdin: stdin, done: make(chan struct{}), ctl: map[string]chan ctlReply{},
+		cmd: cmd, stdin: stdin, done: make(chan struct{}), ctl: map[string]chan ctlReply{}, allowedTools: o.AllowedTools,
 		info: model.ManagedInfo{SessionID: sid, PID: cmd.Process.Pid, Cwd: o.Cwd, StartedAt: time.Now().UnixMilli(), Model: o.Model, Effort: o.Effort, PermissionMode: o.PermissionMode, BypassAvailable: bypassAvailable(o), Name: o.Name, Resumed: o.Resume != ""},
 	}
 	if o.Resume != "" && o.Recover != nil && len(o.Recover.Input) > 0 {
