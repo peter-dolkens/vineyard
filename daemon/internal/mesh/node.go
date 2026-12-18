@@ -13,6 +13,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -71,7 +72,7 @@ type Options struct {
 // WebApp is the daemon's handle on its web app (web.Runner), kept as an interface so this package
 // does not import the web server that imports it.
 type WebApp interface {
-	Set(listen string, extraHosts []string) error
+	Set(listen string, extraHosts []string, public string) error
 	Status() model.WebAppStatus
 	Pair() (json.RawMessage, error)
 	Devices() (json.RawMessage, error)
@@ -86,7 +87,9 @@ type link struct {
 	outbound       bool
 	theySubscribed bool
 	weSubscribed   bool
-	// via is "" for a direct link, or "relay:<id>" when another member splices it (see tunnel.go).
+	// via is "" for a direct link, "relay:<id>" when another member splices it (see tunnel.go),
+	// "ssh:<route>" over one of our SSH routes (sshroute.go), or "public:<host>" over a public mesh
+	// URL (public.go).
 	via      string
 	lastSeen time.Time
 	// uplink: this link is (or may become) an uplink (uplink.go): long idle limit, rare pings, kept
@@ -102,15 +105,23 @@ type peerState struct {
 	id   string
 	addr string // primary (last known good); persisted in config
 	// addrs are all candidates in preference order: primary, advertised, observed. Dialing tries each.
-	addrs    []string
-	link     *link
-	dialing  bool
-	nextDial time.Time
-	backoff  time.Duration
-	lastErr  string
-	lastSeen time.Time
-	macs     []string // hardware addresses the peer has reported, for Wake-on-LAN
-	lastWake time.Time
+	addrs []string
+	// public are the peer's public mesh URLs, as its own hello (or, failing that, a member) said;
+	// dialled only after its addrs and any relay (public.go).
+	public []string
+	// lastResort is set while a dial waits for other members before using a public URL (public.go).
+	lastResort bool
+	// sshFailedAt is when our SSH routes last failed to reach this peer: they are not tried for it
+	// again until it is seen again, our addresses change, watching starts, or sshRetryAfter passes.
+	sshFailedAt time.Time
+	link        *link
+	dialing     bool
+	nextDial    time.Time
+	backoff     time.Duration
+	lastErr     string
+	lastSeen    time.Time
+	macs        []string // hardware addresses the peer has reported, for Wake-on-LAN
+	lastWake    time.Time
 	// lastRelay is the member that last relayed us to this peer; asked first next time.
 	lastRelay string
 	// probing is set while a direct dial is tried under a relayed link (see probeDirect).
@@ -184,6 +195,8 @@ type Node struct {
 	up          uplinkState
 	// dialFilter, when set (tests only), drops addresses this node must not be able to reach.
 	dialFilter func(addrs []string) []string
+	// sshCommand, when set (tests only), builds the command that stands in for ssh (sshroute.go).
+	sshCommand func(args []string) *exec.Cmd
 	// ccUpdate runs `claude update` for viewers (claudeupdate.go).
 	ccUpdate claudeUpdater
 	// agentHops is, per session, how many agent-to-agent hops brought its latest agent message
@@ -242,7 +255,7 @@ func New(opts Options) (*Node, error) {
 	}
 	n.awake.Disabled = !opts.Config.KeepAwake()
 	for _, p := range opts.Config.Peers {
-		n.peers[p.MachineID] = &peerState{id: p.MachineID, addr: p.Addr, addrs: config.MergeAddrs(p.Addr, p.Addrs, nil)}
+		n.peers[p.MachineID] = &peerState{id: p.MachineID, addr: p.Addr, addrs: config.MergeAddrs(p.Addr, p.Addrs, nil), public: cleanPublic(p.Public)}
 	}
 	n.loadCache()
 	return n, nil
@@ -263,6 +276,7 @@ func (n *Node) Run(ctx context.Context) error {
 	go n.sweeper.Run(true)
 	go n.collectorLoop(ctx)
 	go n.maintenanceLoop(ctx)
+	go n.resumeAfterRestart()
 
 	<-ctx.Done()
 	_ = tlsLn.Close()
@@ -295,7 +309,6 @@ func (n *Node) acceptLoop(ctx context.Context, ln net.Listener) {
 // acceptOne completes the TLS handshake and routes the connection: authenticated peers/viewers go
 // to serve, certificate-less connections may only attempt a join.
 func (n *Node) acceptOne(raw net.Conn) {
-	var revokedConn net.Conn
 	tc, ok := raw.(*tls.Conn)
 	if !ok {
 		raw.Close()
@@ -311,6 +324,15 @@ func (n *Node) acceptOne(raw net.Conn) {
 		n.handleJoin(&link{conn: NewConn(raw), outbound: false})
 		return
 	}
+	n.route(tc, "")
+}
+
+// route serves an inbound connection whose fleet handshake has completed, by its first line. via
+// is "" for one accepted on our listener, or "public:<host>" for one that came over our public
+// address (public.go). It owns tc.
+func (n *Node) route(tc *tls.Conn, via string) {
+	var raw net.Conn = tc
+	var revokedConn net.Conn
 	// Relay requests and probes are served before any hello, so check the identity here too: a
 	// revoked machine gets nothing, not even a relay.
 	if _, err := n.allowed(tc); err != nil && !errors.Is(err, errRevoked) {
@@ -348,7 +370,7 @@ func (n *Node) acceptOne(raw net.Conn) {
 		n.probeArrived(pr.Nonce)
 		raw.Close()
 	default:
-		n.serveFirst(&link{conn: NewConn(bufConn{Conn: tc, rd: rd}), outbound: false}, first)
+		n.serveFirst(&link{conn: NewConn(bufConn{Conn: tc, rd: rd}), outbound: false, via: via}, first)
 	}
 }
 
@@ -429,32 +451,86 @@ func dialPeer(want string, addrs []string, tcfg *tls.Config) (*tls.Conn, string,
 	return nil, "", lastErr
 }
 
-// dialAddrs is dialPeer from this node, honouring the test-only dialFilter.
-func (n *Node) dialAddrs(want string, addrs []string) (*tls.Conn, string, error) {
+// dialDirect is dialPeer from this node, honouring the test-only dialFilter.
+func (n *Node) dialDirect(want string, addrs []string) (*tls.Conn, string, error) {
 	if n.dialFilter != nil {
 		addrs = n.dialFilter(addrs)
 	}
 	return dialPeer(want, addrs, n.client())
 }
 
+// dialLastResort tries the ways in that are not this machine's own network path, in order: this
+// machine's SSH routes to the peer's addresses (sshroute.go), then the peer's public URLs
+// (public.go). used is "ssh:<route>" or the public URL; viaFor turns it into a link's via.
+func (n *Node) dialLastResort(want string, addrs, public []string) (*tls.Conn, string, error) {
+	var errs []string
+	if tc, used, err := n.dialSSHFor(want, addrs); err == nil {
+		return tc, used, nil
+	} else if !errors.Is(err, errNoSSH) {
+		errs = append(errs, err.Error())
+	}
+	if n.dialFilter != nil {
+		public = n.dialFilter(public)
+	}
+	if len(public) > 0 {
+		tc, used, err := n.dialPublic(want, public)
+		if err == nil {
+			return tc, used, nil
+		}
+		errs = append(errs, err.Error())
+	}
+	if len(errs) == 0 {
+		return nil, "", errors.New("no SSH route or public address to try")
+	}
+	return nil, "", errors.New(strings.Join(errs, "; "))
+}
+
+// dialAddrs reaches a member any way this node can on its own: direct addresses first, then the
+// last resorts. Relays, callbacks and uplinks use it; dial adds a relay between the two.
+func (n *Node) dialAddrs(want string, addrs, public []string) (*tls.Conn, string, error) {
+	tc, used, err := n.dialFirst(want, addrs)
+	if err == nil || !n.hasLastResort(public) {
+		return tc, used, err
+	}
+	tc, used, lerr := n.dialLastResort(want, addrs, public)
+	if lerr == nil {
+		return tc, used, nil
+	}
+	return nil, "", fmt.Errorf("%w; %v", err, lerr)
+}
+
+// hasLastResort reports whether dialLastResort has anything to try for a peer with these public URLs.
+func (n *Node) hasLastResort(public []string) bool {
+	return len(public) > 0 || len(n.sshRoutes()) > 0
+}
+
+// viaFor is the via of a link dialled to used: "" for a direct address.
+func viaFor(used string) string {
+	switch {
+	case strings.HasPrefix(used, "ssh:"):
+		return used
+	case config.IsPublicAddr(used):
+		return publicVia(used)
+	}
+	return ""
+}
+
 func (n *Node) dial(p *peerState) {
 	n.mu.Lock()
 	candidates := append([]string(nil), p.addrs...)
+	public := append([]string(nil), p.public...)
 	n.mu.Unlock()
-	raw, used, err := n.dialAddrs(p.id, candidates)
+	raw, used, err := n.dialFirst(p.id, candidates)
 	var conn net.Conn = raw
-	via := ""
+	via := viaFor(used)
+	if err == nil && via != "" {
+		n.logf("peer %s: no direct address answered within %v; connecting %s", p.id, sshHeadStart, describeHow(via))
+		n.mu.Lock()
+		p.lastErr = fmt.Sprintf("direct: no answer within %v", sshHeadStart)
+		n.mu.Unlock()
+	}
 	if err != nil {
-		// No direct path. Any member we do reach may be able to relay (tunnel.go).
-		if rc, relay, rerr := n.viaRelay(p.id); rerr == nil {
-			n.logf("peer %s: no direct address answered (%v); relaying through %s", p.id, trimErr(err), relay)
-			conn, via = rc, "relay:"+relay
-			n.mu.Lock()
-			p.lastRelay = relay
-			p.lastErr = "direct: " + trimErr(err)
-			n.mu.Unlock()
-			err = nil
-		}
+		conn, via, err = n.dialIndirect(p, candidates, public, err)
 	}
 	n.mu.Lock()
 	if err != nil {
@@ -477,6 +553,9 @@ func (n *Node) dial(p *peerState) {
 	p.backoff = 0
 	if via == "" {
 		p.lastErr = ""
+	}
+	if via == "" {
+		defer n.setSSHHint(p.id, "") // reachable directly: no need to race SSH against it next time
 	}
 	persist := false
 	if via == "" && used != "" && used != p.addr {
@@ -505,7 +584,7 @@ func (n *Node) dial(p *peerState) {
 			}
 			n.mu.Unlock()
 		}()
-		if err := l.conn.Send(n.hello("peer")); err != nil {
+		if err := l.conn.Send(n.helloOver(l)); err != nil {
 			l.conn.Close()
 			return
 		}
@@ -533,7 +612,7 @@ func (n *Node) hello(role string) protocol.Hello {
 	revoked, vouches, reissue := n.identityGossip()
 	return protocol.Hello{
 		T: "hello", Role: role, MachineID: n.cfg.MachineID, Name: n.cfg.Name,
-		Version: n.opts.Version, Protocol: protocol.Version, Listen: n.cfg.Advertise, Addrs: n.selfAddrs(),
+		Version: n.opts.Version, Protocol: protocol.Version, Listen: n.cfg.Advertise, Addrs: n.selfAddrs(), Public: n.publicSelf(),
 		Peers: n.knownPeers(), Uplinks: n.uplinks(), Removed: n.removals(), Added: n.cfg.Added,
 		KeyAt: n.keyAt(), RevokedKeys: revoked, Vouches: vouches, Reissue: reissue,
 	}
@@ -621,7 +700,7 @@ func (n *Node) knownPeers() []protocol.PeerAddr {
 	out := make([]protocol.PeerAddr, 0, len(n.peers))
 	for _, p := range n.peers {
 		if len(p.addrs) > 0 {
-			out = append(out, protocol.PeerAddr{MachineID: p.id, Addr: p.addr, Addrs: append([]string(nil), p.addrs...), Added: n.cfg.PeerAdded(p.id)})
+			out = append(out, protocol.PeerAddr{MachineID: p.id, Addr: p.addr, Addrs: append([]string(nil), p.addrs...), Public: slices.Clone(p.public), Added: n.cfg.PeerAdded(p.id)})
 		}
 	}
 	return out
@@ -644,6 +723,9 @@ func (n *Node) learnPeersLocked(peers []protocol.PeerAddr) (changed bool, probe 
 		}
 		before := p.addrs
 		p.addrs = config.MergeAddrs(p.addr, p.addrs, append([]string{pa.Addr}, pa.Addrs...))
+		if gained(before, p.addrs) {
+			p.sshFailedAt = time.Time{} // a new address may be reachable through our SSH routes
+		}
 		if p.link != nil && p.link.via != "" && gained(before, p.addrs) {
 			probe = append(probe, p)
 		}
@@ -656,6 +738,13 @@ func (n *Node) learnPeersLocked(peers []protocol.PeerAddr) (changed bool, probe 
 		}
 		if n.cfg.AddPeer(protocol.PeerAddr{MachineID: p.id, Addr: p.addr, Addrs: p.addrs, Added: pa.Added}) {
 			changed = true
+		}
+		// Second-hand public URLs only fill a gap: the machine's own hello is the authority on them.
+		if pub := cleanPublic(pa.Public); len(p.public) == 0 && len(pub) > 0 {
+			p.public = pub
+			if n.cfg.SetPeerPublic(p.id, pub) {
+				changed = true
+			}
 		}
 	}
 	return changed, probe
@@ -722,6 +811,9 @@ func (n *Node) serveFirst(l *link, first []byte) {
 		return
 	}
 	if !l.outbound {
+		if l.via == "" && h.SSHRoute != "" && validSSHRoute(h.SSHRoute) {
+			l.via = "ssh:" + h.SSHRoute
+		}
 		if err := l.conn.Send(n.hello("peer")); err != nil {
 			return
 		}
@@ -819,6 +911,13 @@ func (n *Node) register(l *link, h protocol.Hello) {
 		probe = append(probe, p)
 	}
 	persist := p.addr != "" && n.cfg.AddPeer(protocol.PeerAddr{MachineID: l.peerID, Addr: p.addr, Addrs: p.addrs, Added: h.Added})
+	// The peer's own word on its public URLs replaces whatever we heard second-hand, even "none".
+	if pub := cleanPublic(h.Public); !slices.Equal(p.public, pub) {
+		p.public = pub
+		if n.cfg.SetPeerPublic(l.peerID, pub) {
+			persist = true
+		}
+	}
 	learnedCfg, learnedProbe := n.learnPeersLocked(h.Peers)
 	if learnedCfg {
 		persist = true
@@ -850,14 +949,15 @@ func (n *Node) register(l *link, h protocol.Hello) {
 		}
 	}
 	p.lastSeen = time.Now()
+	p.sshFailedAt = time.Time{} // seen: our SSH routes may reach it again
 	if p.link != nil && p.link != l {
 		// Two links to the same peer. A direct link beats a relayed one; otherwise (both sides
 		// dialed) keep the one dialed by the smaller id.
 		keepOutbound := n.cfg.MachineID < l.peerID
 		old := p.link
 		keepOld := old.outbound == keepOutbound
-		if (old.via == "") != (l.via == "") {
-			keepOld = old.via == ""
+		if viaRank(old) != viaRank(l) {
+			keepOld = viaRank(old) < viaRank(l) // direct, relayed, SSH route, public
 		}
 		if keepOld {
 			n.mu.Unlock()
@@ -951,7 +1051,7 @@ func (n *Node) probeDirect(p *peerState) {
 	p.probing = true
 	addrs := append([]string(nil), p.addrs...)
 	n.mu.Unlock()
-	raw, used, err := n.dialAddrs(p.id, addrs)
+	raw, used, err := n.dialDirect(p.id, addrs)
 	n.mu.Lock()
 	p.probing = false
 	if err != nil {
@@ -971,7 +1071,8 @@ func (n *Node) probeDirect(p *peerState) {
 			n.logf("save config: %v", err)
 		}
 	}
-	n.logf("peer %s: direct address %s answers; leaving the relay", p.id, used)
+	n.logf("peer %s: direct address %s answers; leaving %s", p.id, used, p.link.via)
+	n.setSSHHint(p.id, "")
 	l := &link{conn: NewConn(raw), outbound: true, peerID: p.id}
 	if err := l.conn.Send(n.hello("peer")); err != nil {
 		l.conn.Close()
@@ -1036,6 +1137,9 @@ func (n *Node) applySync(l *link, entries []model.FleetEntry) {
 		}
 		if cur, ok := n.store[id]; ok && cur.LastSeen >= e.LastSeen {
 			continue
+		}
+		if p := n.peers[id]; p != nil && e.LastSeen > p.sshFailedAt.UnixMilli() {
+			p.sshFailedAt = time.Time{} // seen since our SSH routes failed to reach it
 		}
 		e.Online = false
 		e.Via = "reported:" + l.peerID
@@ -1130,6 +1234,7 @@ func (n *Node) setWantFleet(want bool) {
 			for _, p := range n.peers {
 				p.nextDial = time.Time{}
 				p.backoff = 0
+				p.sshFailedAt = time.Time{}
 			}
 			n.mu.Unlock()
 			n.logf("watching: connecting to %d peers", len(n.peers))
@@ -1443,7 +1548,7 @@ func (n *Node) dispatch(l *link, b []byte) {
 		}
 	case "tunnel-callback":
 		var t protocol.Tunnel
-		if json.Unmarshal(b, &t) == nil && l.role == "peer" && l.via == "" {
+		if json.Unmarshal(b, &t) == nil && l.role == "peer" && !l.relayed() {
 			go n.callBack(l.peerID, t)
 		}
 	case "ping":
@@ -1557,6 +1662,25 @@ func (n *Node) handleRequest(l *link, r protocol.Request) {
 			return
 		}
 		_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: true, Data: data})
+		return
+	}
+	if r.Op == "saveresume" {
+		// `vineyardd restart` asks for this just before it bounces the service, so the sessions this
+		// daemon runs come back (see resume.go). Only from this machine: a recorded list makes the
+		// next restart resume sessions, which is not another machine's call.
+		if l.role != "viewer" || (r.Target != "" && r.Target != n.cfg.MachineID) {
+			_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: false, Error: "only a viewer on this machine may prepare a restart"})
+			return
+		}
+		var a struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(r.Args, &a)
+		if a.Reason == "" {
+			a.Reason = "from the command line"
+		}
+		n.SaveResume(a.Reason)
+		_ = l.conn.Send(protocol.Response{T: "res", ID: r.ID, OK: true, Data: json.RawMessage(`{"ok":true}`)})
 		return
 	}
 	if r.Op == "dialback" && l.role == "peer" && (r.Target == "" || r.Target == n.cfg.MachineID) {
@@ -2479,12 +2603,20 @@ func (n *Node) handleWebApp(r protocol.Request) (json.RawMessage, error) {
 		if err := json.Unmarshal(r.Args, &a); err != nil {
 			return nil, err
 		}
+		if a.Public != nil && *a.Public != "" {
+			if _, err := config.PublicMeshURL(*a.Public); err != nil {
+				return nil, err
+			}
+		}
 		n.mu.Lock()
 		apply := a.At > n.cfg.WebAppAt
 		if apply {
 			n.cfg.WebApp, n.cfg.WebAppAt = a.Listen, a.At
+			if a.Public != nil {
+				n.cfg.WebAppPublic = *a.Public
+			}
 		}
-		listen, hosts := n.cfg.WebApp, n.cfg.WebAppHosts
+		listen, hosts, public := n.cfg.WebApp, n.cfg.WebAppHosts, n.cfg.WebAppPublic
 		n.mu.Unlock()
 		if apply {
 			if err := n.saveConfig(); err != nil {
@@ -2493,7 +2625,7 @@ func (n *Node) handleWebApp(r protocol.Request) (json.RawMessage, error) {
 			if listen == "" {
 				n.logf("web app turned off")
 			}
-			_ = w.Set(listen, hosts) // a bind failure shows in the snapshot's webApp.error
+			_ = w.Set(listen, hosts, public) // a bind failure shows in the snapshot's webApp.error
 			n.kickCollector()
 		}
 		st := w.Status()

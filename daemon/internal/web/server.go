@@ -24,6 +24,9 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/peter-dolkens/vineyard/daemon/internal/config"
+	"github.com/peter-dolkens/vineyard/daemon/internal/mesh"
 )
 
 //go:embed static
@@ -65,6 +68,11 @@ type Options struct {
 	Pairing *Pairing
 	// URLs are the addresses this app is reachable at, for pairing links.
 	URLs func() []string
+	// MeshPath, when set, serves the mesh WebSocket there for the public address (mesh/public.go):
+	// a request carrying a gate value GateOK accepts is handed to AcceptMesh.
+	MeshPath   string
+	GateOK     func(values []string) bool
+	AcceptMesh func(c net.Conn, host string)
 }
 
 const deviceCookie = "vineyard_device"
@@ -114,6 +122,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/pair/new", s.paired(s.pairNew))
 	mux.Handle("GET /api/devices", s.paired(s.devices))
 	mux.Handle("POST /api/devices/revoke", s.paired(s.revoke))
+	if s.o.MeshPath != "" && s.o.GateOK != nil && s.o.AcceptMesh != nil {
+		mux.HandleFunc("GET "+s.o.MeshPath, s.mesh)
+	}
 	static := http.FileServer(http.FS(s.files))
 	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
 		// Small files on a local network: always revalidate so a new build shows on the next load.
@@ -474,4 +485,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// mesh hands a fleet member's WebSocket to the daemon, which runs the fleet TLS handshake inside it.
+// Anything without the gate gets a plain 404, as if there were nothing here.
+func (s *Server) mesh(w http.ResponseWriter, r *http.Request) {
+	if !s.o.GateOK(r.Header.Values(config.MeshGateHeader)) {
+		http.NotFound(w, r)
+		return
+	}
+	c, err := mesh.AcceptWebSocket(w, r)
+	if err != nil {
+		return
+	}
+	go s.o.AcceptMesh(c, hostOnly(r.Host))
 }

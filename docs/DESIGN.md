@@ -51,6 +51,41 @@ use it.
   splice, so the relay copies ciphertext only, then the ordinary hello and serve loop. Links carry a
   `via` (`direct` or `relay:<id>`), a direct link always replaces a relayed one, relays only use direct
   links so tunnels never chain, and nothing is relayed unless someone watches the target.
+* **Public addresses, last.** A machine whose web app has a public address (`webAppPublic`, set with
+  `req webapp {listen, public, at}` from `vineyard.webApp.publicAddresses`) serves the mesh as a
+  WebSocket at `<address>/mesh` while the app runs, and its hello lists the URL (`public`). Members
+  keep it apart from `addrs` (so it never becomes a primary or evicts one), pass it on in their peer
+  lists, and believe the machine's own hello over second-hand news, including when it lists none. A
+  dial tries the target's direct addresses, then a relay through a member reached directly or over a
+  public address, waiting for other in-flight dials first so a relay gets its chance, then this
+  machine's SSH routes, and only then the public URLs, one at a time; relays and callbacks use public URLs after direct ones too. The
+  request carries `X-Vineyard-Fleet`, a hash of each fleet root (`vineyardd mesh-gate`); without a
+  match the web server answers 404. Inside, the strict fleet TLS runs end to end (no invites), and
+  the link's `via` is `public:<host>`: direct beats relayed beats public when two links meet, and the
+  same event-driven probes heal a public link to a direct one. The dialling side sends a WebSocket
+  ping every 30 s, under the idle limit of proxies such as Cloudflare (100 s).
+* **SSH routes.** `sshRoutes` in a machine's own config.json lists SSH destinations that put it on
+  another network; it never travels in the mesh, since only that machine's `~/.ssh/config` makes it
+  work. After direct addresses and relays (and before public URLs), a dial runs
+  `ssh -o BatchMode=yes … -W <address> -- <route>` for each route and each of the member's first four
+  addresses, uses ssh's stdin and stdout as the connection, and runs fleet TLS inside. The link's
+  `via` is `ssh:<route>`, ranked after relayed and before public; ssh's stderr tail goes into the
+  peer's error. When every member that could relay is itself linked over an SSH route, the routes go
+  before the relay: the relay would cost an SSH tunnel anyway (each relayed link opens a fresh
+  connection to the relay), and SSH straight to the target skips a hop and does not depend on the
+  relay staying up. A peer the routes failed to reach is not tried through them again until it is
+  seen (it connects, a member reports it seen since, or it gains an address), this machine's
+  addresses change, watching starts, or 30 minutes pass, so a machine that is off costs one round of
+  ssh rather than one per retry. The route and address that last reached a member are kept in
+  `sshLast` (local config, cleared when a direct link to it comes up): they are tried first, and the
+  next dial to that member starts them after a one-second head start for its direct addresses rather
+  than after the whole direct timeout, so a laptop away from home reconnects in seconds. Whichever
+  connects first is kept and the other closed. An uplink check waits for a dial already under way
+  to the same member instead of opening a second link. The dialing end's hello carries `sshRoute`: to the far
+  end the link looks like plain TCP from the route's host, and without it the two ends ranked the link
+  differently (direct at one end, SSH at the other), each kept a different one of two duplicate
+  links, and both closed. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
+  `ServerAliveInterval=30` keeps proxies such as Cloudflare from closing an idle link.
 * **Healing is event-driven.** A relayed peer's direct addresses are tried again when it (or anyone's
   hello) reports an address we did not have, and when another viewer attaches; a direct link that
   answers replaces the relayed one on both sides. There is no retry timer.
@@ -280,7 +315,7 @@ tail -f ~/.vineyard/vineyardd.log
 
 | Message | Direction | Purpose |
 | --- | --- | --- |
-| `hello {role: peer\|viewer, machineId, listen, addrs, peers, uplink, uplinks, revokedKeys, vouches, reissue}` | both | identity, every address it answers on, every other member it knows, whether this may be an uplink, which machines hold an uplink to the sender, revoked keys, vouches it carries and a re-issue in grace (once per connection) |
+| `hello {role: peer\|viewer, machineId, listen, addrs, public, peers, uplink, uplinks, revokedKeys, vouches, reissue}` | both | identity, every address it answers on, its public mesh URLs, every other member it knows, whether this may be an uplink, which machines hold an uplink to the sender, revoked keys, vouches it carries and a re-issue in grace (once per connection) |
 | `req dialback {addrs}` → `{reachable}` / `uplink` | peer→peer | "can you connect to me?"; mark this link as an uplink |
 | `subscribe` / `unsubscribe` | peer→peer | "push me your snapshot on change" |
 | `snapshot {snapshot}` | peer→subscriber | full self-report (idempotent, newest `at` wins) |
@@ -368,8 +403,22 @@ is embedded in the binary, built from `src/web` by esbuild into `daemon/internal
 | MCP elicitations | answer in the originating UI | form from the server's schema, or a link to open; Decline / Cancel |
 | Interrupt / stop | no | yes |
 | Run a tool call in the background | no | *Run in background* under a running Bash command or subagent, once Claude Code lists it as a foreground task (`task_started`, `is_backgrounded: false`); Claude Code's `background_tasks` control request, as Ctrl+B in the terminal |
-| Lifetime | independent | child of the daemon; ends if the daemon restarts |
+| Lifetime | independent | child of the daemon; an upgrade, the web app's Restart or `vineyardd restart` resumes it in the new daemon (see below), any other daemon restart ends it |
 | Becoming managed | *Take Over Session*: process ended, same session resumed as a daemon child; a pending question is asked again in the chat | — |
+
+**Resuming after a restart.** Just before an upgrade's installer runs, the web app's Restart, or
+`vineyardd restart` (which asks the running daemon over the local viewer socket, op `saveresume`), the
+daemon writes its running managed sessions to `~/.vineyard/resume.json`: session id, cwd, pid,
+whether it was launched able to bypass permissions, its current permission mode, the tools it was
+launched pre-approving, and the AskUserQuestion it is blocked on. The next
+daemon reads the file once, removes it, ignores it if it is more than 10 minutes old, waits up to 8 s
+for each old process to be gone, and resumes each session as a managed child the way a takeover does
+(Claude Code restores the session's model and effort; the permission mode and pre-approved tools
+are passed again; a pending question comes back as a `recovered` request). A
+session that was mid-turn (working, thinking, running a tool or waiting on a permission prompt) is
+then sent one prompt saying Vineyard restarted it, that what was running has stopped, and to carry on;
+an idle one waits for its next prompt. A crash, a reboot or a service stop from outside writes no
+file, so sessions end as before.
 
 ## The settings Vineyard's sessions run with
 

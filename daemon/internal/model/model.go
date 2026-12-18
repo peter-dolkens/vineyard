@@ -350,9 +350,12 @@ type AgentToolsStatus struct {
 
 // WebAppStatus: Listen is where it is meant to serve ("" = off), URLs where it answers while running,
 // Error why it could not start, At when the setting behind it was chosen (Unix ms; the latest wins),
-// Devices how many browsers are paired.
+// Devices how many browsers are paired. Public is the public address as set (config.WebAppPublic),
+// and Mesh the mesh URL members are told while the app runs.
 type WebAppStatus struct {
 	Listen  string   `json:"listen,omitempty"`
+	Public  string   `json:"public,omitempty"`
+	Mesh    string   `json:"mesh,omitempty"`
 	URLs    []string `json:"urls,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	At      int64    `json:"at,omitempty"`
@@ -363,7 +366,7 @@ type WebAppStatus struct {
 type FleetEntry struct {
 	Snapshot   Snapshot `json:"snapshot"`
 	Online     bool     `json:"online"`
-	Via        string   `json:"via"` // self | direct | relay:<id> | cache | reported:<id>
+	Via        string   `json:"via"` // self | direct | relay:<id> | ssh:<route> | public:<host> | cache | reported:<id>
 	LastSeen   int64    `json:"lastSeen"`
 	ReceivedAt int64    `json:"receivedAt"`
 }

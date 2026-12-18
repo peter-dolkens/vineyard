@@ -221,7 +221,9 @@ func (n *Node) handleUpgrade(a protocol.UpgradeArgs) (json.RawMessage, error) {
 	path := st.path
 	n.logf("upgrade: %s verified (reports %s); installing and restarting", path, version)
 	time.AfterFunc(installerDelay, func() {
+		n.SaveResume("to install vineyardd " + version)
 		if err := service.LaunchInstaller(path); err != nil {
+			n.DropResume()
 			n.logf("upgrade: %v", err)
 			u.mu.Lock()
 			u.installing = false

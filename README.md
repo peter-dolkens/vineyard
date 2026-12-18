@@ -113,6 +113,17 @@ updates, adding machines, creating invite codes and rotating the fleet key stay 
 CLI. The app keeps the fleet as quiet as VS Code does: it attaches to its daemon only while a paired
 page is open and in front.
 
+**A public address carries the mesh too.** If a machine's app sits behind an HTTPS proxy reachable
+from anywhere (a Cloudflare tunnel, say), name it in `vineyard.webApp.publicAddresses`, e.g.
+`{ "forge": "vineyard.example.com" }`. While its app runs, that machine also serves the mesh at
+`/mesh` on that address, a WebSocket with the fleet's own mutual TLS running end to end inside it,
+and every member learns the address. A member uses it only as a last resort, when no direct address,
+no relay through another member and none of its own SSH routes answers, so a laptop away from home can still reach the fleet
+through that machine. Have the proxy refuse `/mesh` requests that lack the header
+`vineyardd mesh-gate` prints (it also prints a Cloudflare WAF rule), and let `/mesh` past any
+login page in front of the app, so strangers never reach the machine and members are not asked to
+sign in.
+
 ## Tools for your agents
 
 The sessions Vineyard starts can be given tools that see and use the fleet, each behind a
@@ -149,6 +160,9 @@ conversation needs it, so tools that go unused cost a few lines of context.
 * **A mesh that heals itself.** Every member learns the whole fleet from whichever member it reaches,
   keeps the addresses that worked most recently, relays through another member when there is no
   direct path, and switches back to direct as soon as one appears. The relay only sees ciphertext.
+  After those come SSH routes you name (`ssh -W` through a host on the other network, see
+  [Setting up a fleet](docs/SETUP.md#networks-addresses-and-ports)), and last a machine's public
+  address (see *On your phone*).
 * **Nothing leaves your machines.** Vineyard reads Claude Code's own on-disk state and shows what Claude
   Code already reports. The one outside request is an optional once-a-day check for extension updates,
   and only for installs that did not come from the Marketplace.
@@ -259,7 +273,7 @@ Present in a reduced form.
 | Long tool results | Partial | Partial | Clipped at 6000 characters. |
 | Session list with search and filters | Partial | Partial | Tree by machine and workspace; past sessions newest first with title, prompts, model and branch. No search. |
 | Unread sessions and waiting-for-input badge | Partial | Partial | Status bar counts and notifications; no per-session unread marker. |
-| Restore after reload, continue an interrupted turn | Partial | Partial | A VS Code reload is fine because the daemon owns the process; a daemon restart ends managed sessions. |
+| Restore after reload, continue an interrupted turn | Partial | Partial | A VS Code reload is fine because the daemon owns the process. An upgrade, the web app's Restart or `vineyardd restart` resumes managed sessions, and one cut off mid-turn is told to carry on; other daemon restarts end them. |
 | Export conversation | Partial | Partial | Show Raw Transcript opens Markdown in an editor. |
 | Report a problem | Partial | Partial | Opens Vineyard's issue tracker with versions prefilled. |
 | General config, open settings file | Partial | Partial | Vineyard's own settings only. |

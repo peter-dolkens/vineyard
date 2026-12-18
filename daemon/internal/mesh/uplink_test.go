@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"testing"
+	"time"
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 )
@@ -104,4 +105,27 @@ func TestDialbackThatReachesAnotherMachineDoesNotCount(t *testing.T) {
 		defer orchard.mu.Unlock()
 		return orchard.up.reach == unreachable && orchard.up.link != nil
 	})
+}
+
+// An uplink check that finds a dial to the same machine already under way uses the link that dial
+// makes rather than dialling a second one; the two used to race, and the loser's close dropped the
+// winner for a moment.
+func TestUplinkWaitsForADialInProgress(t *testing.T) {
+	newMeshDir(t)
+	atelier, _ := meshNode(t, "atelier")
+	m := &peerState{id: "falcon", addrs: []string{"127.0.0.1:1"}, dialing: true}
+	made := &link{peerID: "falcon"}
+	atelier.mu.Lock()
+	atelier.peers["falcon"] = m
+	atelier.mu.Unlock()
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		atelier.mu.Lock()
+		m.link, m.dialing = made, false
+		atelier.mu.Unlock()
+	}()
+	l, own, err := atelier.linkTo(m)
+	if err != nil || own || l != made {
+		t.Fatalf("got %p own=%v err=%v, want the dial's link", l, own, err)
+	}
 }

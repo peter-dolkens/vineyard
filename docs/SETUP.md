@@ -212,6 +212,29 @@ address, or when you open another Vineyard window. A member that nobody can reac
 one other member, shows its last-known state, including what other members saw of it ("last seen
 10m ago, reported by forge").
 
+**SSH routes into another network.** If this machine can `ssh` to a host on a network it cannot
+otherwise reach (a bastion, or a host behind a `cloudflared access ssh` ProxyCommand), list it in
+`"sshRoutes": ["bastion.example.com"]` in this machine's `~/.vineyard/config.json` and restart the
+daemon. When no direct address and no relay answers, the daemon runs
+`ssh -o BatchMode=yes -W <member address> <route>` and connects through it, with the fleet's mutual
+TLS end to end inside, so SSH only carries ciphertext. Your `~/.ssh/config` decides how ssh gets
+there, but it has to work with nobody at the keyboard: a key the daemon can use without a passphrase
+prompt, and a proxy that needs no browser (a Cloudflare Access service token, for example). Reaching
+one member is enough; the rest come through it as relays. The tooltip says *Online via SSH route
+bastion.example.com*. Routes are tried after relays and before public addresses, except that when
+every member that could relay is itself reached over SSH, the route goes straight to the target
+instead. A machine the routes cannot reach (it is off, say) is not tried through them again until
+it is seen again or this machine moves network. The route and address that worked are remembered, so after
+the first time a machine away from home starts its routes one second into a dial instead of waiting
+for every direct address to time out.
+
+**A public address as the last resort.** If one machine's web app is reachable from anywhere through
+an HTTPS proxy, name its address in `vineyard.webApp.publicAddresses` (see the
+[README](../README.md#on-your-phone)). Every member learns it and connects there only when no direct
+address, relay or SSH route answers; the tooltip then says *Online via public address vineyard.example.com*.
+On the proxy, let `/mesh` past any sign-in page and block requests to it that lack the header shown by
+`vineyardd mesh-gate`, which also prints a ready-made Cloudflare WAF rule.
+
 **Machines nobody can connect to.** A laptop on hotel or phone Wi-Fi can usually connect out but
 not be connected to. Each daemon checks this at startup and whenever its addresses change, by asking
 a member to connect back to it. If none can, it keeps one idle connection (an *uplink*) to a member

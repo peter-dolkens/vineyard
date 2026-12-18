@@ -14,10 +14,12 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -50,7 +52,7 @@ Usage:
   vineyardd run          Run in the foreground (this is what the service runs).
   vineyardd install      Copy this binary to ~/.vineyard/bin and register a login service.
   vineyardd uninstall    Remove the service.
-  vineyardd restart      Restart the service.
+  vineyardd restart      Restart the service; managed sessions running now are resumed after it.
   vineyardd status       Connect to the local daemon and print the fleet.
   vineyardd probe        Print this machine's snapshot as JSON (no daemon needed).
   vineyardd peer add ID HOST:PORT | peer remove ID | peer list
@@ -65,6 +67,9 @@ Usage:
   vineyardd web [--listen :7735] [--allow-host NAME ...] [--dev DIR]
         Serve the mobile web app in the foreground and print a pairing code. The daemon serves it
         itself when VS Code's vineyard.webApp setting is on. Plain HTTP: securing it is up to you.
+  vineyardd mesh-gate
+        Print the header a proxy in front of a public address should require on /mesh, and a
+        Cloudflare WAF expression that blocks requests without it.
   vineyardd mcp [--session ID]
         The MCP server that gives Vineyard's sessions their agent tools, over stdio. The daemon names
         it in the sessions it starts when vineyard.agentTools turns any tool on.
@@ -92,7 +97,7 @@ func main() {
 		msg, err = service.Uninstall()
 		fmt.Println(msg)
 	case "restart":
-		err = service.Restart()
+		err = cmdRestart()
 	case "status":
 		err = cmdStatus(os.Args[2:])
 	case "probe":
@@ -111,6 +116,8 @@ func main() {
 		err = cmdWeb(os.Args[2:])
 	case "mcp":
 		err = cmdMCP(os.Args[2:])
+	case "mesh-gate":
+		err = cmdMeshGate()
 	case "version", "--version", "-v":
 		fmt.Println(Version)
 	case "help", "-h", "--help":
@@ -218,17 +225,37 @@ func cmdRun() error {
 	authMgr.ClaudeBin = cfg.ClaudeBin
 	// The web app is off unless the fleet's vineyard.webApp setting turned it on (config webApp).
 	webApp := web.NewRunner(web.RunnerOptions{
-		Dial:        func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
-		Version:     Version,
-		Self:        cfg.MachineID,
-		Name:        cfg.Name,
-		LogFile:     service.LogFile(),
-		Restart:     service.RestartSelf,
+		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
+		Version: Version,
+		Self:    cfg.MachineID,
+		Name:    cfg.Name,
+		LogFile: service.LogFile(),
+		Restart: func() error {
+			if node != nil {
+				node.SaveResume("from the web app")
+			}
+			if err := service.RestartSelf(); err != nil {
+				if node != nil {
+					node.DropResume()
+				}
+				return err
+			}
+			return nil
+		},
 		DevicesFile: config.Path("web-devices.json"),
 		Logf:        logger.Printf,
+		// The mesh at the public address (mesh/public.go); node is set before the app can serve.
+		GateOK: func(v []string) bool { return node != nil && node.GateOK(v) },
+		AcceptMesh: func(c net.Conn, host string) {
+			if node == nil {
+				c.Close()
+				return
+			}
+			node.AcceptPublic(c, host)
+		},
 	})
 	if cfg.WebApp != "" {
-		_ = webApp.Set(cfg.WebApp, cfg.WebAppHosts) // a failure shows in the snapshot
+		_ = webApp.Set(cfg.WebApp, cfg.WebAppHosts, cfg.WebAppPublic) // a failure shows in the snapshot
 	}
 	node, err = mesh.New(mesh.Options{
 		Config:    cfg,
@@ -502,6 +529,37 @@ func dialLocalViewer(cfg *config.Config, name string) (*mesh.Conn, error) {
 	return conn, nil
 }
 
+// cmdRestart bounces the service. A running daemon is asked first to record its managed sessions,
+// so the one that starts next resumes them; if it cannot be asked, the restart goes ahead anyway.
+func cmdRestart() error {
+	if cfg, err := config.Load(); err == nil {
+		if conn, err := dialLocalViewer(cfg, "cli"); err == nil {
+			if conn.Send(protocol.Request{T: "req", ID: "resume", Op: "saveresume", Args: json.RawMessage(`{"reason":"from the command line"}`)}) == nil {
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) {
+					b, err := conn.Recv(5 * time.Second)
+					if err != nil {
+						break
+					}
+					var res protocol.Response
+					if json.Unmarshal(b, &res) == nil && res.T == "res" && res.ID == "resume" {
+						if !res.OK {
+							fmt.Fprintln(os.Stderr, "sessions will not be resumed:", res.Error)
+						}
+						break
+					}
+				}
+			}
+			conn.Close()
+		}
+	}
+	if err := service.Restart(); err != nil {
+		_ = os.Remove(config.Path("resume.json")) // no restart: nothing to resume
+		return err
+	}
+	return nil
+}
+
 func cmdInvite() error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -671,7 +729,7 @@ func cmdWeb(args []string) error {
 		o.Static = os.DirFS(*dev)
 	}
 	r := web.NewRunner(o)
-	if err := r.Set(*listen, hosts); err != nil {
+	if err := r.Set(*listen, hosts, ""); err != nil { // the mesh is served only by the daemon's own app
 		return err
 	}
 	var pair struct {
@@ -689,7 +747,7 @@ func cmdWeb(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()
-	return r.Set("", nil)
+	return r.Set("", nil, "")
 }
 
 // cmdMCP serves the agent tools to one Claude Code session over stdio. Its stdout is the MCP
@@ -772,4 +830,31 @@ func parseECKey(b []byte) (*ecdsa.PrivateKey, error) {
 		return nil, errors.New("not PEM")
 	}
 	return x509.ParseECPrivateKey(blk.Bytes)
+}
+
+// cmdMeshGate prints what a proxy in front of the public address should check (config/publicmesh.go).
+func cmdMeshGate() error {
+	gates, err := config.MeshGates("")
+	if err != nil {
+		return err
+	}
+	host, path := "<public host>", config.MeshPath
+	if cfg, err := config.Load(); err == nil && cfg.WebAppPublic != "" {
+		if u, err := config.PublicMeshURL(cfg.WebAppPublic); err == nil {
+			if pu, err := url.Parse(u); err == nil {
+				host, path = pu.Hostname(), pu.Path
+			}
+		}
+	}
+	fmt.Printf("Members send %s on %s with one of these values (one per fleet root):\n", config.MeshGateHeader, path)
+	quoted := make([]string, len(gates))
+	for i, g := range gates {
+		fmt.Println("  " + g)
+		quoted[i] = strconv.Quote(g)
+	}
+	fmt.Println("\nCloudflare WAF custom rule (action: Block):")
+	fmt.Printf("  (http.host eq %q and starts_with(http.request.uri.path, %q) and not any(http.request.headers[%q][*] in {%s}))\n",
+		host, path, strings.ToLower(config.MeshGateHeader), strings.Join(quoted, " "))
+	fmt.Println("\nThe value only keeps strangers from reaching the machine; the fleet's mTLS inside the WebSocket is what authenticates.")
+	return nil
 }

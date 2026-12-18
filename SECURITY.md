@@ -35,7 +35,8 @@ chat, and the output of any tool an agent ran.
 | Attacker | What they get |
 | --- | --- |
 | Someone on the network between two machines | Nothing: every connection is TLS 1.3 with both ends authenticated. Relayed links are encrypted end to end; the relaying member sees only ciphertext. |
-| A machine that is not a member | Nothing: it has no certificate that leads to a fleet root. The one exception is a pending invite code (single use, 15 minutes), which admits one machine. |
+| A machine that is not a member | Nothing: it has no certificate that leads to a fleet root. The one exception is a pending invite code (single use, 15 minutes), which admits one machine, and only on a member's own listener, never through a public address. |
+| A stranger who finds a public address | A 404 without the gate header (see *Public address*). With it, a TLS handshake that needs a fleet certificate. |
 | A lost or stolen member | Until you remove it, whatever a member can do. After *Remove Machine*, nothing: its key is revoked on every machine, along with every certificate it signed. It cannot mint a new identity, because no machine holds a key that can. |
 | A member pretending to be another | Refused: a machine's certificate names it, and its hello must match. |
 | A member pushing a malicious daemon build | Refused: daemons install only builds signed with a release key. |
@@ -116,6 +117,30 @@ the credential's SHA-256. The credential lasts a rolling 30 days: every visit re
 unseen for 30 days are signed out. The web app cannot push builds, rotate keys, add machines or create
 invite codes.
 
+### SSH routes
+
+A machine can list SSH destinations (`sshRoutes`, in its own config.json only) and reach members
+through `ssh -W` when nothing else works. ssh runs with `BatchMode=yes`, the destination is passed
+after `--` and must be a single word not starting with `-`, so a route cannot smuggle in ssh options.
+The fleet's mutual TLS runs end to end inside, so the SSH host and any proxy only see ciphertext.
+Whatever lets ssh in (keys, Access service tokens) is yours and stays in your SSH setup; Vineyard
+stores none of it.
+
+### Public address
+
+A machine whose web app has a public address (`vineyard.webApp.publicAddresses`) serves the mesh at
+`<address>/mesh` while the app runs. The WebSocket there is only a pipe: the fleet's mutual TLS runs
+end to end inside it, with the same certificate, revocation and identity checks as any link, so the
+proxy in front sees only ciphertext. Only the strict TLS configuration is offered there, so an
+outstanding invite cannot be redeemed through it, and a link that arrives there is never taken for
+a viewer on the machine itself.
+
+Members send a gate header (`X-Vineyard-Fleet`): a 128-bit hash of the fleet root's public key under
+a fixed label, which every member computes from `fleet.crt`. The daemon answers 404 without it, and
+the proxy should refuse such requests before they reach the machine (`vineyardd mesh-gate` prints
+the value and a Cloudflare WAF rule). The gate is not a credential: anyone holding `fleet.crt` can
+compute it, and it only gets them as far as the TLS handshake. It changes when the fleet root does.
+
 ## Known gaps
 
 * **The web app is plain HTTP.** Anyone on the same network can read what it shows and copy a paired
@@ -125,5 +150,7 @@ invite codes.
 * **Windows file permissions** for `~/.vineyard` are not yet set as ACLs, so other local users of a
   Windows machine may be able to read its key.
 * **No outside review, no fuzzing** of the wire protocol or the web app's handlers yet.
+* **A public address is a public endpoint.** Strangers who learn the gate value reach the machine's
+  TLS handshake, as they would an open mesh port. Keep the proxy rule in place.
 * **One-hop relays** mean a machine that no reachable member can reach shows last-known state only.
   This is an availability gap, not a security one.
