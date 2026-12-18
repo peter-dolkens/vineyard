@@ -41,7 +41,10 @@ type resumeSession struct {
 	Interrupted bool `json:"interrupted,omitempty"`
 }
 
-// interruptedStates are the agent states in which a restart cuts a turn short.
+// interruptedStates are the agent states in which a restart cuts a turn short. They come from this
+// machine's last snapshot, which is not refreshed while nobody watches, so the session manager's own
+// view (LiveSession.MidTurn: a prompt or output without its result yet) decides first; a session
+// recorded idle in both was idle.
 var interruptedStates = map[model.AgentState]bool{
 	model.StateWorking: true, model.StateThinking: true, model.StateTool: true, model.StatePermission: true,
 }
@@ -69,7 +72,7 @@ func (n *Node) SaveResume(reason string) {
 	n.mu.Unlock()
 	rec := resumeRecord{At: time.Now().UnixMilli(), Reason: reason}
 	for _, s := range live {
-		rec.Sessions = append(rec.Sessions, resumeSession{LiveSession: s, Interrupted: s.Question == nil && interruptedStates[states[s.SessionID]]})
+		rec.Sessions = append(rec.Sessions, resumeSession{LiveSession: s, Interrupted: s.Question == nil && (s.MidTurn || interruptedStates[states[s.SessionID]])})
 	}
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err == nil {

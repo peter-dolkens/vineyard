@@ -332,6 +332,8 @@ export interface Snapshot {
   webApp?: WebAppStatus;
   /** Which agent tools the machine gives the sessions it starts; older daemons leave it out. */
   agentTools?: AgentToolsStatus;
+  /** Conditions on the machine its owner should fix, as plain sentences; older daemons leave it out. */
+  warnings?: string[];
 }
 
 /** `tools` are the agent tools in force on a machine (see src/core/agentTools.ts), `at` when chosen. */

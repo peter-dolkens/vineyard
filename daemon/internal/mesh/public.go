@@ -31,17 +31,43 @@ func (l *link) relayed() bool { return strings.HasPrefix(l.via, "relay:") }
 // public: the link runs over a public mesh URL.
 func (l *link) public() bool { return strings.HasPrefix(l.via, "public:") }
 
-// viaRank orders links to the same peer as dial prefers them: direct, relayed, SSH route, public.
-func viaRank(l *link) int {
+// viaRank orders links to the same peer, lower first: direct; an SSH route that ends at one of the
+// two machines (the dialler ran ssh straight to the other one, a single hop); relayed; any other SSH
+// route; public. Both ends must agree on it, or each keeps a different one of two duplicates and both
+// close: so it looks only at what both ends see alike, the via and the two machine ids.
+func (n *Node) viaRank(l *link) int {
 	switch {
 	case l.via == "":
 		return 0
 	case l.relayed():
-		return 1
-	case strings.HasPrefix(l.via, "ssh:"):
 		return 2
+	case strings.HasPrefix(l.via, "ssh:"):
+		if sshRouteEndsAt(strings.TrimPrefix(l.via, "ssh:"), n.cfg.MachineID, l.peerID) {
+			return 1
+		}
+		return 3
 	}
-	return 3
+	return 4
+}
+
+// sshRouteEndsAt reports whether an SSH route names one of the machines with these ids: by its id or the
+// id's short name, ignoring any user@. A relay needs a third member's links as well; such a route
+// needs nothing but the two ends.
+func sshRouteEndsAt(route string, ids ...string) bool {
+	if i := strings.LastIndexByte(route, '@'); i >= 0 {
+		route = route[i+1:]
+	}
+	route = strings.TrimSuffix(strings.ToLower(route), ".")
+	if route == "" {
+		return false
+	}
+	for _, id := range ids {
+		id = strings.ToLower(id)
+		if id != "" && (route == id || route == config.ShortName(id)) {
+			return true
+		}
+	}
+	return false
 }
 
 // describeLastResort says how a last-resort link runs, for the log.

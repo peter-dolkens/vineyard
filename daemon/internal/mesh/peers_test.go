@@ -123,7 +123,7 @@ func TestDialPeerMovesPastAStalledAddress(t *testing.T) {
 func TestMachineListSpreadsThroughHello(t *testing.T) {
 	// One VINEYARD_DIR for all three: they share the fleet certificate, and their config saves land in
 	// the same file, which nothing here reads back.
-	t.Setenv("VINEYARD_DIR", t.TempDir())
+	t.Setenv("VINEYARD_DIR", nodeDir(t))
 	if err := config.GenerateFleetCert(); err != nil {
 		t.Fatal(err)
 	}

@@ -19,7 +19,8 @@ import (
 
 func newTestNode(t *testing.T, machineID string) *Node {
 	t.Helper()
-	t.Setenv("VINEYARD_DIR", t.TempDir())
+	dir := nodeDir(t)
+	t.Setenv("VINEYARD_DIR", dir)
 	if err := config.GenerateFleetCert(); err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +28,7 @@ func newTestNode(t *testing.T, machineID string) *Node {
 	n, err := New(Options{
 		Config:  cfg,
 		Version: "test",
+		Dir:     dir, // background work (retiring fleet.key) must not follow VINEYARD_DIR to the next test
 		Log:     log.New(os.Stderr, "", 0),
 		Collect: func() model.Snapshot { return model.Snapshot{} },
 	})

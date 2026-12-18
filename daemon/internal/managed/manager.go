@@ -74,6 +74,9 @@ type proc struct {
 	// answered (verified against Claude Code 2.1.273) - and a request we drop blocks that agent for
 	// good: nothing retries it, and Escape is then the only way out.
 	queue []*model.PendingRequest
+	// inTurn: a turn is under way (a prompt went in, or the session started one itself, and its
+	// result has not come back). A restart then cuts it short; see Live.
+	inTurn bool
 	// allowedTools is what the session was launched pre-approving, for a resume after a restart.
 	allowedTools []string
 }
@@ -379,10 +382,16 @@ func (m *Manager) Send(sid, text string) error {
 		return err
 	}
 	m.clearRecovered(p)
-	return m.write(p, map[string]any{
+	if err := m.write(p, map[string]any{
 		"type":    "user",
 		"message": map[string]any{"role": "user", "content": []map[string]any{{"type": "text", "text": text}}},
-	})
+	}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	p.inTurn = true
+	m.mu.Unlock()
+	return nil
 }
 
 // Respond answers a pending control request. response is the raw permission result, e.g.
@@ -929,8 +938,15 @@ func (m *Manager) readStdout(p *proc, r io.Reader) {
 				m.mu.Unlock()
 				m.changed()
 			}
+		case "assistant", "user", "stream_event":
+			// Output of a turn, including one the session started on its own (a scheduled prompt,
+			// a background task finishing).
+			m.mu.Lock()
+			p.inTurn = true
+			m.mu.Unlock()
 		case "result":
 			m.mu.Lock()
+			p.inTurn = false
 			p.info.Foreground = nil // nothing blocks a turn that has ended
 			p.info.Turns++
 			p.info.CostUSD = env.TotalCostUSD

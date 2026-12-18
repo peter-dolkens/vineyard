@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,7 +46,7 @@ func meshNode(t *testing.T, id string, peers ...protocol.PeerAddr) (*Node, strin
 
 func newMeshDir(t *testing.T) {
 	t.Helper()
-	t.Setenv("VINEYARD_DIR", t.TempDir())
+	t.Setenv("VINEYARD_DIR", nodeDir(t))
 	if err := config.GenerateFleetCert(); err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +55,21 @@ func newMeshDir(t *testing.T) {
 func runNodes(t *testing.T, nodes ...*Node) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	// Stop the nodes before their temp dirs go: Run saves its cache on the way out, and the links it
+	// closes unregister and save in the background. Removing a dir while a node still writes into it
+	// fails the test ("directory not empty").
+	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		wg.Wait()
+		time.Sleep(100 * time.Millisecond)
+	})
 	for _, n := range nodes {
-		go func() { _ = n.Run(ctx) }()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = n.Run(ctx)
+		}()
 	}
 	time.Sleep(100 * time.Millisecond) // listeners up
 }

@@ -152,6 +152,7 @@ func Load() (*Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", Path(ConfigFile), err)
 	}
+	c.dir = Dir() // saves go back where it was loaded from, even if VINEYARD_DIR changes later
 	c.applyDefaults()
 	return &c, nil
 }
@@ -371,6 +372,7 @@ func New(machineID, name string, port int, advertise string) *Config {
 		Listen:    fmt.Sprintf(":%d", port),
 		Advertise: advertise,
 		Peers:     []protocol.PeerAddr{},
+		dir:       Dir(), // fixed now: a test's node must not save into ~/.vineyard after t.Setenv is undone
 	}
 	c.applyDefaults()
 	return c

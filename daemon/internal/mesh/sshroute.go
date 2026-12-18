@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/config"
@@ -123,6 +124,10 @@ func (n *Node) dialSSHOne(want, route, target string) (*tls.Conn, error) {
 	return tc, nil
 }
 
+// sshLogAfter overrides, for tests, how long an ssh must have run for its end to be logged (0:
+// sshAttempt).
+var sshLogAfter atomic.Int64
+
 // startSSH starts ssh (or the test stand-in) and wraps its stdin and stdout as a connection.
 func (n *Node) startSSH(route, target string) (*cmdConn, error) {
 	args := sshArgs(route, target)
@@ -153,7 +158,32 @@ func (n *Node) startSSH(route, target string) (*cmdConn, error) {
 	}
 	inR.Close() // the child holds its own copies
 	outW.Close()
-	go func() { _ = cmd.Wait() }()
+	started := time.Now()
+	// An ssh that ends sooner than this was a dial attempt, whose error carries its output already.
+	logAfter := time.Duration(sshLogAfter.Load())
+	if logAfter == 0 {
+		logAfter = sshAttempt
+	}
+	go func() {
+		err := cmd.Wait()
+		// A link that rode this ssh only says "EOF" or "i/o timeout"; what ssh (and any ProxyCommand,
+		// such as cloudflared) said on the way out is the reason. Dial failures report it already.
+		if time.Since(started) < logAfter {
+			return
+		}
+		how := "exited"
+		if c.closing.Load() {
+			how = "was closed by this daemon"
+		}
+		if err != nil {
+			how += " (" + err.Error() + ")"
+		}
+		tail := c.stderrTail()
+		if tail == "" {
+			tail = "no output"
+		}
+		n.logf("ssh route %s to %s %s after %s: %s", route, target, how, time.Since(started).Round(time.Second), tail)
+	}()
 	return c, nil
 }
 
@@ -165,12 +195,13 @@ func (a sshAddr) String() string  { return string(a) }
 
 // cmdConn is a child process's stdout and stdin as a net.Conn. Closing it ends the process.
 type cmdConn struct {
-	cmd    *exec.Cmd
-	r      *os.File
-	w      *os.File
-	addr   net.Addr
-	stderr tailBuffer
-	once   sync.Once
+	cmd     *exec.Cmd
+	r       *os.File
+	w       *os.File
+	addr    net.Addr
+	stderr  tailBuffer
+	once    sync.Once
+	closing atomic.Bool // Close was called: the daemon ended it, not ssh
 }
 
 func (c *cmdConn) Read(p []byte) (int, error)  { return c.r.Read(p) }
@@ -178,6 +209,7 @@ func (c *cmdConn) Write(p []byte) (int, error) { return c.w.Write(p) }
 
 func (c *cmdConn) Close() error {
 	c.once.Do(func() {
+		c.closing.Store(true)
 		c.w.Close()
 		c.r.Close()
 		if c.cmd.Process != nil {
@@ -281,7 +313,8 @@ func (n *Node) relaysOnlyViaSSH(target string) bool {
 // dialIndirect reaches a peer none of whose direct addresses answered (directErr), in order: a relay
 // through a member, our SSH routes, the peer's public URLs. SSH routes go first when every member
 // that could relay is itself reached over SSH (relaysOnlyViaSSH). A dial about to give up on relays
-// waits for members still being dialled, so a relay gets its chance when watching starts.
+// waits for members still being dialled, so a relay gets its chance when watching starts. It stops
+// early once the peer is linked some other way.
 func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr error) (net.Conn, string, error) {
 	errs := []string{trimErr(directErr)}
 	done := func(c net.Conn, via string) (net.Conn, string, error) {
@@ -290,11 +323,20 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 		if r, ok := strings.CutPrefix(via, "relay:"); ok {
 			p.lastRelay = r
 		}
-		p.lastErr = "direct: " + trimErr(directErr)
 		n.mu.Unlock()
 		return c, via, nil
 	}
+	// The peer may link to us while this runs (over its own SSH route, say): then each step left is
+	// a connection dial would only drop, and the steps can take a while (ssh, waiting for members).
+	linked := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return p.link != nil
+	}
 	relay := func() (net.Conn, string, bool) {
+		if linked() {
+			return nil, "", false
+		}
 		rc, r, err := n.viaRelay(p.id)
 		if err != nil {
 			errs = append(errs, err.Error())
@@ -305,6 +347,9 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 	sshTried := false
 	ssh := func() (net.Conn, string, bool) {
 		sshTried = true
+		if linked() {
+			return nil, "", false
+		}
 		tc, used, err := n.dialSSHFor(p.id, addrs)
 		if err != nil {
 			if !errors.Is(err, errNoSSH) {
@@ -341,7 +386,7 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 	if n.dialFilter != nil {
 		public = n.dialFilter(public)
 	}
-	if len(public) > 0 {
+	if len(public) > 0 && !linked() {
 		tc, u, err := n.dialPublic(p.id, public)
 		if err == nil {
 			return done(tc, publicVia(u))
