@@ -154,3 +154,41 @@ func TestNoManagedSessionsNoRecord(t *testing.T) {
 		t.Fatalf("record written with no sessions: %v", err)
 	}
 }
+
+// The snapshot is not refreshed while nobody watches, so it can show a working session as idle.
+// The session manager's own view decides: a session with a prompt in and no result back is
+// recorded as cut off mid-turn even when the snapshot says nothing about it.
+func TestResumeRecordsMidTurnWithoutASnapshot(t *testing.T) {
+	n := newTestNode(t, "m1")
+	logs, cwd := t.TempDir(), t.TempDir()
+	mgr := managed.New(nil, nil)
+	mgr.ClaudeBin = resumeClaude(t, logs)
+	n.opts.Managed = mgr
+	if _, err := mgr.Spawn(managed.SpawnOptions{Cwd: cwd, Resume: "working", Prompt: "do the thing"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Spawn(managed.SpawnOptions{Cwd: cwd, Resume: "quiet"}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, s := range mgr.Live() {
+			_ = mgr.Stop(s.SessionID)
+		}
+	}()
+	n.SaveResume("to install vineyardd v9")
+	b, err := os.ReadFile(config.Path(resumeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec resumeRecord
+	if err := json.Unmarshal(b, &rec); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, s := range rec.Sessions {
+		got[s.SessionID] = s.Interrupted
+	}
+	if !got["working"] || got["quiet"] || len(got) != 2 {
+		t.Fatalf("interrupted = %v, want working only", got)
+	}
+}

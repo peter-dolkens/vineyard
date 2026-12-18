@@ -12,6 +12,8 @@ type LiveSession struct {
 	PermissionMode string             `json:"permissionMode,omitempty"`
 	AllowedTools   []string           `json:"allowedTools,omitempty"`
 	Question       *RecoveredQuestion `json:"question,omitempty"`
+	// MidTurn: a turn was under way, as the session's own output stream says.
+	MidTurn bool `json:"midTurn,omitempty"`
 }
 
 // Live lists the managed sessions that have not exited.
@@ -24,7 +26,7 @@ func (m *Manager) Live() []LiveSession {
 			continue
 		}
 		s := LiveSession{SessionID: p.info.SessionID, Cwd: p.info.Cwd, PID: p.info.PID, AllowBypassPermissions: p.info.BypassAvailable,
-			PermissionMode: p.info.PermissionMode, AllowedTools: p.allowedTools}
+			PermissionMode: p.info.PermissionMode, AllowedTools: p.allowedTools, MidTurn: p.inTurn}
 		for _, pr := range p.queue {
 			// An AskUserQuestion, asked through the control channel or carried over an earlier
 			// takeover, is asked again after the restart; other prompts come back on their own when
