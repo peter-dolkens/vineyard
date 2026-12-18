@@ -41,6 +41,9 @@ type Client struct {
 	lastUse  time.Time
 	holds    int
 	gotFleet chan struct{}
+	// settled is closed when the call that opened conn has finished waiting for the fleet to
+	// settle; calls that find the link already open (or opened meanwhile) wait on it too.
+	settled chan struct{}
 }
 
 func NewClient(dial func() (*mesh.Conn, error)) *Client {
@@ -82,12 +85,16 @@ func (c *Client) reaper() {
 	}
 }
 
-// ensure connects if there is no link and waits for the fleet to settle.
+// ensure connects if there is no link and waits for the fleet to settle. A call that finds the link
+// still settling (opened by a concurrent call) waits for that same settle, so no caller reads the
+// fleet before the first snapshot has arrived.
 func (c *Client) ensure() error {
 	c.mu.Lock()
 	c.lastUse = time.Now()
 	if c.conn != nil {
+		settled := c.settled
 		c.mu.Unlock()
+		waitSettled(settled)
 		return nil
 	}
 	c.mu.Unlock()
@@ -96,19 +103,26 @@ func (c *Client) ensure() error {
 		return err
 	}
 	got := make(chan struct{})
+	settled := make(chan struct{})
 	c.mu.Lock()
 	if c.conn != nil { // another call connected meanwhile
+		other := c.settled
 		c.mu.Unlock()
 		conn.Close()
+		waitSettled(other)
 		return nil
 	}
 	c.conn = conn
 	c.gotFleet = got
+	c.settled = settled
 	c.mu.Unlock()
+	defer close(settled) // also on timeout: waiters are bounded by this call's deadline
 	go c.pump(conn)
 	deadline := time.Now().Add(settleMax)
 	select {
 	case <-got:
+	case <-conn.Done():
+		return nil // dropped before any fleet; requests will say so
 	case <-time.After(settleMax):
 		return nil // answer from whatever arrives; requests still work
 	}
@@ -122,6 +136,20 @@ func (c *Client) ensure() error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return nil
+}
+
+// waitSettled waits for a settle started by another call. That call closes the channel within
+// settleMax; the timer is only a backstop.
+func waitSettled(settled chan struct{}) {
+	if settled == nil {
+		return
+	}
+	t := time.NewTimer(settleMax + time.Second)
+	defer t.Stop()
+	select {
+	case <-settled:
+	case <-t.C:
+	}
 }
 
 func (c *Client) pump(conn *mesh.Conn) {
