@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -9,7 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/peter-dolkens/vineyard/daemon/internal/model"
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 )
 
@@ -143,5 +146,66 @@ func TestSSHRouteValidation(t *testing.T) {
 	args := sshArgs("bastion", "10.0.0.5:7734")
 	if n := len(args); args[n-2] != "--" || args[n-1] != "bastion" || !slices.Contains(args, "BatchMode=yes") {
 		t.Fatalf("args %v", args)
+	}
+}
+
+// When every member that could relay is itself reached over SSH, SSH goes straight to the target
+// instead of hairpinning through the relay.
+func TestSSHRouteBeforeARelayThatRidesSSH(t *testing.T) {
+	newMeshDir(t)
+	orchard, orchardAddr := meshNode(t, "orchard")
+	falcon, falconAddr := meshNode(t, "falcon", protocol.PeerAddr{MachineID: "orchard", Addr: orchardAddr})
+	atelier, atelierAddr := meshNode(t, "atelier", protocol.PeerAddr{MachineID: "falcon", Addr: falconAddr}, protocol.PeerAddr{MachineID: "orchard", Addr: orchardAddr})
+	block(atelier, falconAddr, orchardAddr)
+	block(falcon, atelierAddr)
+	block(orchard, atelierAddr)
+	fakeSSH(atelier, "home-bastion")
+	runNodes(t, orchard, falcon, atelier)
+	atelier.setWantFleet(true)
+
+	waitFor(t, "both machines over the SSH route", func() bool {
+		f, fok := atelier.entry("falcon")
+		o, ook := atelier.entry("orchard")
+		return fok && f.Via == "ssh:home-bastion" && ook && o.Via == "ssh:home-bastion"
+	})
+}
+
+// A machine our SSH routes cannot reach costs one round of ssh, not one per retry, until something
+// says it may be back.
+func TestSSHRouteRestsAfterFailing(t *testing.T) {
+	newMeshDir(t)
+	atelier, _ := meshNode(t, "atelier", protocol.PeerAddr{MachineID: "lapwing", Addr: "127.0.0.1:1"})
+	fakeSSH(atelier, "home-bastion")
+	runs := 0
+	inner := atelier.sshCommand
+	atelier.sshCommand = func(args []string) *exec.Cmd { runs++; return inner(args) }
+	addrs := []string{"127.0.0.1:1"}
+
+	if _, _, err := atelier.dialSSHFor("lapwing", addrs); err == nil || errors.Is(err, errNoSSH) {
+		t.Fatalf("first attempt: %v", err)
+	}
+	if _, _, err := atelier.dialSSHFor("lapwing", addrs); !errors.Is(err, errNoSSH) || runs != 1 {
+		t.Fatalf("retried while resting (%d runs): %v", runs, err)
+	}
+	// Another member reports lapwing seen since: try again.
+	atelier.mu.Lock()
+	atelier.wantFleet = true
+	atelier.mu.Unlock()
+	atelier.applySync(&link{peerID: "forge"}, []model.FleetEntry{{Snapshot: model.Snapshot{MachineID: "lapwing"}, LastSeen: time.Now().Add(time.Second).UnixMilli()}})
+	if _, _, err := atelier.dialSSHFor("lapwing", addrs); errors.Is(err, errNoSSH) || runs != 2 {
+		t.Fatalf("not retried after being seen (%d runs): %v", runs, err)
+	}
+	// And when it connects to us itself.
+	atelier.mu.Lock()
+	atelier.peers["lapwing"].sshFailedAt = time.Now()
+	atelier.mu.Unlock()
+	ours, theirs := net.Pipe()
+	defer theirs.Close()
+	atelier.register(&link{conn: NewConn(ours), peerID: "lapwing", role: "peer"}, protocol.Hello{T: "hello", Role: "peer", MachineID: "lapwing", Protocol: protocol.Version})
+	atelier.mu.Lock()
+	failed := atelier.peers["lapwing"].sshFailedAt
+	atelier.mu.Unlock()
+	if !failed.IsZero() {
+		t.Fatal("still resting after lapwing connected")
 	}
 }

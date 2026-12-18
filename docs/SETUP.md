@@ -221,7 +221,10 @@ TLS end to end inside, so SSH only carries ciphertext. Your `~/.ssh/config` deci
 there, but it has to work with nobody at the keyboard: a key the daemon can use without a passphrase
 prompt, and a proxy that needs no browser (a Cloudflare Access service token, for example). Reaching
 one member is enough; the rest come through it as relays. The tooltip says *Online via SSH route
-bastion.example.com*. Routes are tried after relays and before public addresses.
+bastion.example.com*. Routes are tried after relays and before public addresses, except that when
+every member that could relay is itself reached over SSH, the route goes straight to the target
+instead. A machine the routes cannot reach (it is off, say) is not tried through them again until
+it is seen again or this machine moves network.
 
 **A public address as the last resort.** If one machine's web app is reachable from anywhere through
 an HTTPS proxy, name its address in `vineyard.webApp.publicAddresses` (see the

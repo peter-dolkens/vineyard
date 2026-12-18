@@ -70,7 +70,13 @@ use it.
   `ssh -o BatchMode=yes … -W <address> -- <route>` for each route and each of the member's first four
   addresses, uses ssh's stdin and stdout as the connection, and runs fleet TLS inside. The link's
   `via` is `ssh:<route>`, ranked after relayed and before public; ssh's stderr tail goes into the
-  peer's error. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
+  peer's error. When every member that could relay is itself linked over an SSH route, the routes go
+  before the relay: the relay would cost an SSH tunnel anyway (each relayed link opens a fresh
+  connection to the relay), and SSH straight to the target skips a hop and does not depend on the
+  relay staying up. A peer the routes failed to reach is not tried through them again until it is
+  seen (it connects, a member reports it seen since, or it gains an address), this machine's
+  addresses change, watching starts, or 30 minutes pass, so a machine that is off costs one round of
+  ssh rather than one per retry. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
   `ServerAliveInterval=30` keeps proxies such as Cloudflare from closing an idle link.
 * **Healing is event-driven.** A relayed peer's direct addresses are tried again when it (or anyone's
   hello) reports an address we did not have, and when another viewer attaches; a direct link that

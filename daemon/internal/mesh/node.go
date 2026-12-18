@@ -111,14 +111,17 @@ type peerState struct {
 	public []string
 	// lastResort is set while a dial waits for other members before using a public URL (public.go).
 	lastResort bool
-	link       *link
-	dialing    bool
-	nextDial   time.Time
-	backoff    time.Duration
-	lastErr    string
-	lastSeen   time.Time
-	macs       []string // hardware addresses the peer has reported, for Wake-on-LAN
-	lastWake   time.Time
+	// sshFailedAt is when our SSH routes last failed to reach this peer: they are not tried for it
+	// again until it is seen again, our addresses change, watching starts, or sshRetryAfter passes.
+	sshFailedAt time.Time
+	link        *link
+	dialing     bool
+	nextDial    time.Time
+	backoff     time.Duration
+	lastErr     string
+	lastSeen    time.Time
+	macs        []string // hardware addresses the peer has reported, for Wake-on-LAN
+	lastWake    time.Time
 	// lastRelay is the member that last relayed us to this peer; asked first next time.
 	lastRelay string
 	// probing is set while a direct dial is tried under a relayed link (see probeDirect).
@@ -460,11 +463,9 @@ func (n *Node) dialDirect(want string, addrs []string) (*tls.Conn, string, error
 // (public.go). used is "ssh:<route>" or the public URL; viaFor turns it into a link's via.
 func (n *Node) dialLastResort(want string, addrs, public []string) (*tls.Conn, string, error) {
 	var errs []string
-	if routes := n.sshRoutes(); len(routes) > 0 && len(addrs) > 0 {
-		tc, used, err := n.dialSSH(want, routes, addrs)
-		if err == nil {
-			return tc, used, nil
-		}
+	if tc, used, err := n.dialSSHFor(want, addrs); err == nil {
+		return tc, used, nil
+	} else if !errors.Is(err, errNoSSH) {
 		errs = append(errs, err.Error())
 	}
 	if n.dialFilter != nil {
@@ -522,41 +523,7 @@ func (n *Node) dial(p *peerState) {
 	var conn net.Conn = raw
 	via := ""
 	if err != nil {
-		// No direct path. Any member we do reach may be able to relay (tunnel.go).
-		if rc, relay, rerr := n.viaRelay(p.id); rerr == nil {
-			n.logf("peer %s: no direct address answered (%v); relaying through %s", p.id, trimErr(err), relay)
-			conn, via = rc, "relay:"+relay
-			n.mu.Lock()
-			p.lastRelay = relay
-			p.lastErr = "direct: " + trimErr(err)
-			n.mu.Unlock()
-			err = nil
-		} else if n.hasLastResort(public) && n.waitForRelays(p.id) {
-			// Members that were still being dialled are up now: one of them may relay after all.
-			if rc, relay, rerr := n.viaRelay(p.id); rerr == nil {
-				n.logf("peer %s: no direct address answered (%v); relaying through %s", p.id, trimErr(err), relay)
-				conn, via = rc, "relay:"+relay
-				n.mu.Lock()
-				p.lastRelay = relay
-				p.lastErr = "direct: " + trimErr(err)
-				n.mu.Unlock()
-				err = nil
-			}
-		}
-		if err != nil && n.hasLastResort(public) {
-			// Last resort: an SSH route of ours, then the machine's own public address.
-			if pc, u, perr := n.dialLastResort(p.id, candidates, public); perr == nil {
-				via = viaFor(u)
-				n.logf("peer %s: no direct address or relay answered (%v); connecting %s", p.id, trimErr(err), describeLastResort(via))
-				conn = pc
-				n.mu.Lock()
-				p.lastErr = "direct: " + trimErr(err)
-				n.mu.Unlock()
-				err = nil
-			} else {
-				err = fmt.Errorf("%w; %v", err, perr)
-			}
-		}
+		conn, via, err = n.dialIndirect(p, candidates, public, err)
 	}
 	n.mu.Lock()
 	if err != nil {
@@ -746,6 +713,9 @@ func (n *Node) learnPeersLocked(peers []protocol.PeerAddr) (changed bool, probe 
 		}
 		before := p.addrs
 		p.addrs = config.MergeAddrs(p.addr, p.addrs, append([]string{pa.Addr}, pa.Addrs...))
+		if gained(before, p.addrs) {
+			p.sshFailedAt = time.Time{} // a new address may be reachable through our SSH routes
+		}
 		if p.link != nil && p.link.via != "" && gained(before, p.addrs) {
 			probe = append(probe, p)
 		}
@@ -966,6 +936,7 @@ func (n *Node) register(l *link, h protocol.Hello) {
 		}
 	}
 	p.lastSeen = time.Now()
+	p.sshFailedAt = time.Time{} // seen: our SSH routes may reach it again
 	if p.link != nil && p.link != l {
 		// Two links to the same peer. A direct link beats a relayed one; otherwise (both sides
 		// dialed) keep the one dialed by the smaller id.
@@ -1153,6 +1124,9 @@ func (n *Node) applySync(l *link, entries []model.FleetEntry) {
 		if cur, ok := n.store[id]; ok && cur.LastSeen >= e.LastSeen {
 			continue
 		}
+		if p := n.peers[id]; p != nil && e.LastSeen > p.sshFailedAt.UnixMilli() {
+			p.sshFailedAt = time.Time{} // seen since our SSH routes failed to reach it
+		}
 		e.Online = false
 		e.Via = "reported:" + l.peerID
 		n.store[id] = e
@@ -1246,6 +1220,7 @@ func (n *Node) setWantFleet(want bool) {
 			for _, p := range n.peers {
 				p.nextDial = time.Time{}
 				p.backoff = 0
+				p.sshFailedAt = time.Time{}
 			}
 			n.mu.Unlock()
 			n.logf("watching: connecting to %d peers", len(n.peers))

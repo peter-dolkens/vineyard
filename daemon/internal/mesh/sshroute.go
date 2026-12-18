@@ -212,3 +212,140 @@ func (b *tailBuffer) String() string {
 	defer b.mu.Unlock()
 	return strings.TrimSpace(strings.ReplaceAll(string(b.buf), "\n", " "))
 }
+
+// errNoSSH: no SSH route to try for this peer (none configured, or resting after a failure).
+var errNoSSH = errors.New("no SSH route to try")
+
+// sshRetryAfter bounds how long a peer's SSH routes rest after failing to reach it, should none of
+// the events that clear sshFailedAt come first. Checked only when a dial happens anyway.
+const sshRetryAfter = 30 * time.Minute
+
+// dialSSHFor tries our SSH routes to want's addresses, unless they failed to reach it recently and
+// nothing suggests it has come back: a machine that is off then costs one round of ssh, not one per
+// retry. want "" (any member) is never rested.
+func (n *Node) dialSSHFor(want string, addrs []string) (*tls.Conn, string, error) {
+	routes := n.sshRoutes()
+	if len(routes) == 0 || len(addrs) == 0 {
+		return nil, "", errNoSSH
+	}
+	n.mu.Lock()
+	p := n.peers[want]
+	if p != nil && !p.sshFailedAt.IsZero() && time.Since(p.sshFailedAt) < sshRetryAfter {
+		n.mu.Unlock()
+		return nil, "", errNoSSH
+	}
+	n.mu.Unlock()
+	tc, used, err := n.dialSSH(want, routes, addrs)
+	if p != nil {
+		n.mu.Lock()
+		if err != nil {
+			p.sshFailedAt = time.Now()
+		} else {
+			p.sshFailedAt = time.Time{}
+		}
+		n.mu.Unlock()
+	}
+	return tc, used, err
+}
+
+// relaysOnlyViaSSH reports whether every member that could relay to target is itself linked over one
+// of our SSH routes. A relay would then cost an SSH tunnel anyway (askRelay opens a fresh connection
+// to it), so SSH straight to the target skips a hop and does not depend on the relay staying up.
+func (n *Node) relaysOnlyViaSSH(target string) bool {
+	if len(n.sshRoutes()) == 0 {
+		return false
+	}
+	cands := n.relayCandidates(target)
+	if len(cands) == 0 {
+		return false
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, c := range cands {
+		if c.link == nil || !strings.HasPrefix(c.link.via, "ssh:") {
+			return false
+		}
+	}
+	return true
+}
+
+// dialIndirect reaches a peer none of whose direct addresses answered (directErr), in order: a relay
+// through a member, our SSH routes, the peer's public URLs. SSH routes go first when every member
+// that could relay is itself reached over SSH (relaysOnlyViaSSH). A dial about to give up on relays
+// waits for members still being dialled, so a relay gets its chance when watching starts.
+func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr error) (net.Conn, string, error) {
+	errs := []string{trimErr(directErr)}
+	done := func(c net.Conn, via string) (net.Conn, string, error) {
+		n.logf("peer %s: no direct address answered (%v); connecting %s", p.id, trimErr(directErr), describeHow(via))
+		n.mu.Lock()
+		if r, ok := strings.CutPrefix(via, "relay:"); ok {
+			p.lastRelay = r
+		}
+		p.lastErr = "direct: " + trimErr(directErr)
+		n.mu.Unlock()
+		return c, via, nil
+	}
+	relay := func() (net.Conn, string, bool) {
+		rc, r, err := n.viaRelay(p.id)
+		if err != nil {
+			errs = append(errs, err.Error())
+			return nil, "", false
+		}
+		return rc, "relay:" + r, true
+	}
+	sshTried := false
+	ssh := func() (net.Conn, string, bool) {
+		sshTried = true
+		tc, used, err := n.dialSSHFor(p.id, addrs)
+		if err != nil {
+			if !errors.Is(err, errNoSSH) {
+				errs = append(errs, err.Error())
+			}
+			return nil, "", false
+		}
+		return tc, used, true
+	}
+	if n.relaysOnlyViaSSH(p.id) {
+		if c, v, ok := ssh(); ok {
+			return done(c, v)
+		}
+	}
+	if c, v, ok := relay(); ok {
+		return done(c, v)
+	}
+	if n.hasLastResort(public) && n.waitForRelays(p.id) {
+		// Members that were still being dialled are up now: one of them may relay after all.
+		if !sshTried && n.relaysOnlyViaSSH(p.id) {
+			if c, v, ok := ssh(); ok {
+				return done(c, v)
+			}
+		}
+		if c, v, ok := relay(); ok {
+			return done(c, v)
+		}
+	}
+	if !sshTried {
+		if c, v, ok := ssh(); ok {
+			return done(c, v)
+		}
+	}
+	if n.dialFilter != nil {
+		public = n.dialFilter(public)
+	}
+	if len(public) > 0 {
+		tc, u, err := n.dialPublic(p.id, public)
+		if err == nil {
+			return done(tc, publicVia(u))
+		}
+		errs = append(errs, err.Error())
+	}
+	return nil, "", errors.New(strings.Join(errs, "; "))
+}
+
+// describeHow says how an indirect link runs, for the log.
+func describeHow(via string) string {
+	if r, ok := strings.CutPrefix(via, "relay:"); ok {
+		return "relaying through " + r
+	}
+	return describeLastResort(via)
+}

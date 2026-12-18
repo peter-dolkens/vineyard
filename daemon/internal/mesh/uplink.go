@@ -88,6 +88,9 @@ func (n *Node) uplinkTick() {
 				n.up.backoff = 0
 				n.up.nextTry = time.Time{}
 				n.up.gaveUp = false
+				for _, p := range n.peers {
+					p.sshFailedAt = time.Time{} // another network: our SSH routes may reach more
+				}
 				old := n.up.link
 				n.up.link = nil
 				n.mu.Unlock()
