@@ -46,7 +46,7 @@ func meshNode(t *testing.T, id string, peers ...protocol.PeerAddr) (*Node, strin
 
 func newMeshDir(t *testing.T) {
 	t.Helper()
-	t.Setenv("VINEYARD_DIR", t.TempDir())
+	t.Setenv("VINEYARD_DIR", nodeDir(t))
 	if err := config.GenerateFleetCert(); err != nil {
 		t.Fatal(err)
 	}
