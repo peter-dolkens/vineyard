@@ -523,18 +523,25 @@ func (n *Node) dial(p *peerState) {
 	raw, used, err := n.dialFirst(p.id, candidates)
 	var conn net.Conn = raw
 	via := viaFor(used)
+	note := "" // why the direct path did not work, for p.lastErr once this link is in use
 	if err == nil && via != "" {
 		n.logf("peer %s: no direct address answered within %v; connecting %s", p.id, sshHeadStart, describeHow(via))
-		n.mu.Lock()
-		p.lastErr = fmt.Sprintf("direct: no answer within %v", sshHeadStart)
-		n.mu.Unlock()
+		note = fmt.Sprintf("direct: no answer within %v", sshHeadStart)
 	}
 	if err != nil {
-		conn, via, err = n.dialIndirect(p, candidates, public, err)
+		directErr := err
+		conn, via, err = n.dialIndirect(p, candidates, public, directErr)
+		note = "direct: " + trimErr(directErr)
 	}
 	n.mu.Lock()
 	if err != nil {
 		p.dialing = false
+		if p.link != nil {
+			// The peer linked to us while this dial was failing (it dialled us, say over its SSH
+			// route). That says nothing against reaching it: no backoff, no wake, no error to show.
+			n.mu.Unlock()
+			return
+		}
 		p.lastErr = trimErr(err)
 		if p.backoff == 0 {
 			p.backoff = backoffMin
@@ -550,9 +557,23 @@ func (n *Node) dial(p *peerState) {
 		}
 		return
 	}
+	l := &link{conn: NewConn(conn), outbound: true, peerID: p.id, via: via}
+	if old := p.link; old != nil && n.viaRank(l) >= n.viaRank(old) {
+		// The peer linked while this dial was in flight, and this connection is no better: drop it
+		// rather than let register replace a working link with it (a relay, typically, which needs a
+		// third member and that member's own links as well).
+		p.dialing = false
+		oldVia := old.via
+		n.mu.Unlock()
+		n.logf("peer %s linked (%s) while a dial was in flight; dropping the dialled connection (%s)", p.id, viaName(oldVia), viaName(via))
+		conn.Close()
+		return
+	}
 	p.backoff = 0
 	if via == "" {
 		p.lastErr = ""
+	} else {
+		p.lastErr = note
 	}
 	if via == "" {
 		defer n.setSSHHint(p.id, "") // reachable directly: no need to race SSH against it next time
@@ -574,7 +595,6 @@ func (n *Node) dial(p *peerState) {
 	// opened (as an earlier version did) let the one-second reconcile tick dial the same peer again
 	// while the hello round trip was still in flight, which produced duplicate links and, through the
 	// duplicate-resolution path in register, silently unsubscribed links.
-	l := &link{conn: NewConn(conn), outbound: true, peerID: p.id, via: via}
 	go func() {
 		defer func() {
 			n.mu.Lock()
@@ -590,6 +610,14 @@ func (n *Node) dial(p *peerState) {
 		}
 		n.serve(l)
 	}()
+}
+
+// viaName is a link's via for the log: "direct" for a direct link.
+func viaName(via string) string {
+	if via == "" {
+		return "direct"
+	}
+	return via
 }
 
 // selfAddrs is every address this machine can be reached at: the advertised name, then LAN IPs.
@@ -951,13 +979,13 @@ func (n *Node) register(l *link, h protocol.Hello) {
 	p.lastSeen = time.Now()
 	p.sshFailedAt = time.Time{} // seen: our SSH routes may reach it again
 	if p.link != nil && p.link != l {
-		// Two links to the same peer. A direct link beats a relayed one; otherwise (both sides
+		// Two links to the same peer. The better way in wins (viaRank); otherwise (both sides
 		// dialed) keep the one dialed by the smaller id.
 		keepOutbound := n.cfg.MachineID < l.peerID
 		old := p.link
 		keepOld := old.outbound == keepOutbound
-		if viaRank(old) != viaRank(l) {
-			keepOld = viaRank(old) < viaRank(l) // direct, relayed, SSH route, public
+		if ro, rl := n.viaRank(old), n.viaRank(l); ro != rl {
+			keepOld = ro < rl // direct, SSH straight to either end, relayed, other SSH route, public
 		}
 		if keepOld {
 			n.mu.Unlock()
@@ -970,11 +998,13 @@ func (n *Node) register(l *link, h protocol.Hello) {
 		// the flag here, as an earlier version did, left the surviving link permanently silent.)
 		p.link = l
 		l.weSubscribed = false
+		clearStaleErr(p, l)
 		n.mu.Unlock()
 		n.logf("duplicate link to %s, replacing the old one", l.peerID)
 		old.conn.Close()
 	} else {
 		p.link = l
+		clearStaleErr(p, l)
 		n.mu.Unlock()
 	}
 	how := ""
@@ -1012,6 +1042,15 @@ func (n *Node) register(l *link, h protocol.Hello) {
 	}
 	if !l.outbound {
 		n.sendSync(l)
+	}
+}
+
+// clearStaleErr drops a dial error that the new link l to p disproves: any error once the link is
+// direct, and the wake-up notice ("unreachable; ...") whatever carries it. A relayed or last-resort
+// link keeps the reason its direct path failed. Called with n.mu held.
+func clearStaleErr(p *peerState, l *link) {
+	if l.via == "" || strings.HasPrefix(p.lastErr, "unreachable") {
+		p.lastErr = ""
 	}
 }
 

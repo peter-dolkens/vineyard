@@ -27,6 +27,11 @@ func (n *Node) maybeWake(p *peerState, force bool) {
 		return
 	}
 	n.mu.Lock()
+	if p.link != nil {
+		// Linked after all (it may have dialled us while our dial failed): nothing to wake.
+		n.mu.Unlock()
+		return
+	}
 	if !force && time.Since(p.lastWake) < wakeEvery {
 		n.mu.Unlock()
 		return
