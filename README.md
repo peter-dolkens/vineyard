@@ -259,7 +259,7 @@ Present in a reduced form.
 | Long tool results | Partial | Partial | Clipped at 6000 characters. |
 | Session list with search and filters | Partial | Partial | Tree by machine and workspace; past sessions newest first with title, prompts, model and branch. No search. |
 | Unread sessions and waiting-for-input badge | Partial | Partial | Status bar counts and notifications; no per-session unread marker. |
-| Restore after reload, continue an interrupted turn | Partial | Partial | A VS Code reload is fine because the daemon owns the process; a daemon restart ends managed sessions. |
+| Restore after reload, continue an interrupted turn | Partial | Partial | A VS Code reload is fine because the daemon owns the process. An upgrade, the web app's Restart or `vineyardd restart` resumes managed sessions, and one cut off mid-turn is told to carry on; other daemon restarts end them. |
 | Export conversation | Partial | Partial | Show Raw Transcript opens Markdown in an editor. |
 | Report a problem | Partial | Partial | Opens Vineyard's issue tracker with versions prefilled. |
 | General config, open settings file | Partial | Partial | Vineyard's own settings only. |
