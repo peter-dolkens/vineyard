@@ -313,7 +313,8 @@ func (n *Node) relaysOnlyViaSSH(target string) bool {
 // dialIndirect reaches a peer none of whose direct addresses answered (directErr), in order: a relay
 // through a member, our SSH routes, the peer's public URLs. SSH routes go first when every member
 // that could relay is itself reached over SSH (relaysOnlyViaSSH). A dial about to give up on relays
-// waits for members still being dialled, so a relay gets its chance when watching starts.
+// waits for members still being dialled, so a relay gets its chance when watching starts. It stops
+// early once the peer is linked some other way.
 func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr error) (net.Conn, string, error) {
 	errs := []string{trimErr(directErr)}
 	done := func(c net.Conn, via string) (net.Conn, string, error) {
@@ -322,11 +323,20 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 		if r, ok := strings.CutPrefix(via, "relay:"); ok {
 			p.lastRelay = r
 		}
-		p.lastErr = "direct: " + trimErr(directErr)
 		n.mu.Unlock()
 		return c, via, nil
 	}
+	// The peer may link to us while this runs (over its own SSH route, say): then each step left is
+	// a connection dial would only drop, and the steps can take a while (ssh, waiting for members).
+	linked := func() bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		return p.link != nil
+	}
 	relay := func() (net.Conn, string, bool) {
+		if linked() {
+			return nil, "", false
+		}
 		rc, r, err := n.viaRelay(p.id)
 		if err != nil {
 			errs = append(errs, err.Error())
@@ -337,6 +347,9 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 	sshTried := false
 	ssh := func() (net.Conn, string, bool) {
 		sshTried = true
+		if linked() {
+			return nil, "", false
+		}
 		tc, used, err := n.dialSSHFor(p.id, addrs)
 		if err != nil {
 			if !errors.Is(err, errNoSSH) {
@@ -373,7 +386,7 @@ func (n *Node) dialIndirect(p *peerState, addrs, public []string, directErr erro
 	if n.dialFilter != nil {
 		public = n.dialFilter(public)
 	}
-	if len(public) > 0 {
+	if len(public) > 0 && !linked() {
 		tc, u, err := n.dialPublic(p.id, public)
 		if err == nil {
 			return done(tc, publicVia(u))
