@@ -81,7 +81,10 @@ use it.
   next dial to that member starts them after a one-second head start for its direct addresses rather
   than after the whole direct timeout, so a laptop away from home reconnects in seconds. Whichever
   connects first is kept and the other closed. An uplink check waits for a dial already under way
-  to the same member instead of opening a second link. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
+  to the same member instead of opening a second link. The dialing end's hello carries `sshRoute`: to the far
+  end the link looks like plain TCP from the route's host, and without it the two ends ranked the link
+  differently (direct at one end, SSH at the other), each kept a different one of two duplicate
+  links, and both closed. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
   `ServerAliveInterval=30` keeps proxies such as Cloudflare from closing an idle link.
 * **Healing is event-driven.** A relayed peer's direct addresses are tried again when it (or anyone's
   hello) reports an address we did not have, and when another viewer attaches; a direct link that

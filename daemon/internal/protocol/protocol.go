@@ -98,6 +98,10 @@ type Hello struct {
 	// Public are the sender's public mesh URLs, present while its web app serves the mesh behind a
 	// public address. Members dial them last; see config/publicmesh.go.
 	Public []string `json:"public,omitempty"`
+	// SSHRoute is set when the sender reached the receiver through one of its SSH routes (ssh -W).
+	// To the receiver the connection looks direct, from the route's host; it ranks the link as an SSH
+	// one instead, so both ends keep the same link of two duplicates.
+	SSHRoute string `json:"sshRoute,omitempty"`
 	// Peers is every other member the sender knows and how to reach it, sent once per connection so
 	// a machine that can reach any one member learns about all of them. It is never re-broadcast.
 	Peers []PeerAddr `json:"peers,omitempty"`

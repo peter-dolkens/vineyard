@@ -291,3 +291,20 @@ func TestSSHRouteRacesAHangingDirectAddress(t *testing.T) {
 		t.Fatalf("took %v: waited for the direct timeout", d)
 	}
 }
+
+// The far end of an SSH-route link sees a plain TCP connection from the route's host. The hello
+// says it rides SSH, so both ends rank it the same and keep the same one of two duplicate links.
+func TestSSHRouteLinkIsSSHAtBothEnds(t *testing.T) {
+	newMeshDir(t)
+	falcon, falconAddr := meshNode(t, "falcon")
+	atelier, atelierAddr := meshNode(t, "atelier", protocol.PeerAddr{MachineID: "falcon", Addr: falconAddr})
+	block(atelier, falconAddr)
+	block(falcon, atelierAddr)
+	fakeSSH(atelier, "home-bastion")
+	runNodes(t, falcon, atelier)
+	atelier.setWantFleet(true)
+
+	waitFor(t, "the link ranked as SSH at both ends", func() bool {
+		return linkVia(atelier, "falcon") == "ssh:home-bastion" && linkVia(falcon, "atelier") == "ssh:home-bastion"
+	})
+}

@@ -247,7 +247,7 @@ func (n *Node) linkTo(m *peerState) (l *link, own bool, err error) {
 		return nil, false, err
 	}
 	l = &link{conn: NewConn(raw), outbound: true, peerID: m.id, uplink: true, via: viaFor(used)}
-	h := n.hello("peer")
+	h := n.helloOver(l)
 	h.Uplink = true
 	if err := l.conn.Send(h); err != nil {
 		l.conn.Close()

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/config"
+	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 )
 
 // SSH routes. A machine can list SSH destinations that put it on another network (config sshRoutes):
@@ -472,4 +473,13 @@ func (n *Node) dialFirst(want string, addrs []string) (*tls.Conn, string, error)
 		return nil, "", fmt.Errorf("%w; %v", directErr, sshErr)
 	}
 	return nil, "", directErr
+}
+
+// helloOver is our peer hello for outbound link l, saying so when l rides one of our SSH routes.
+func (n *Node) helloOver(l *link) protocol.Hello {
+	h := n.hello("peer")
+	if r, ok := strings.CutPrefix(l.via, "ssh:"); ok {
+		h.SSHRoute = r
+	}
+	return h
 }

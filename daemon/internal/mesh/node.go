@@ -583,7 +583,7 @@ func (n *Node) dial(p *peerState) {
 			}
 			n.mu.Unlock()
 		}()
-		if err := l.conn.Send(n.hello("peer")); err != nil {
+		if err := l.conn.Send(n.helloOver(l)); err != nil {
 			l.conn.Close()
 			return
 		}
@@ -810,6 +810,9 @@ func (n *Node) serveFirst(l *link, first []byte) {
 		return
 	}
 	if !l.outbound {
+		if l.via == "" && h.SSHRoute != "" && validSSHRoute(h.SSHRoute) {
+			l.via = "ssh:" + h.SSHRoute
+		}
 		if err := l.conn.Send(n.hello("peer")); err != nil {
 			return
 		}
