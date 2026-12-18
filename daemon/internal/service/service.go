@@ -451,6 +451,8 @@ WantedBy=default.target
 	if err := os.WriteFile(unit, []byte(content), 0o644); err != nil {
 		return "", err
 	}
+	// Before the restart below: on an upgrade that restart ends the daemon that started this install.
+	linger := ensureLinger(lingerUser())
 	if err := run("systemctl", "--user", "daemon-reload"); err != nil {
 		return "", err
 	}
@@ -459,8 +461,8 @@ WantedBy=default.target
 	}
 	_ = run("systemctl", "--user", "restart", "vineyardd.service")
 	note := "systemd user unit installed and started"
-	if out, err := exec.Command("loginctl", "show-user", os.Getenv("USER"), "-p", "Linger", "--value").Output(); err == nil && strings.TrimSpace(string(out)) != "yes" {
-		note += "\nNOTE: run `loginctl enable-linger` so the daemon starts at boot without a login session."
+	if linger != "" {
+		note += "\n" + linger
 	}
 	return note, nil
 }

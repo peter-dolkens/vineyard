@@ -330,6 +330,9 @@ type Snapshot struct {
 	// AgentTools is which Vineyard tools this machine gives the sessions it starts, and when that was
 	// chosen, sent even when none are on so a viewer can tell this daemon from an older one.
 	AgentTools *AgentToolsStatus `json:"agentTools,omitempty"`
+	// Warnings are conditions on this machine its owner should fix, in plain sentences (for example a
+	// systemd user service without linger, which stops when the last login session ends).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // The tools a fleet setting can give Vineyard's sessions, one per vineyard.agentTools setting.

@@ -289,6 +289,7 @@ export class FleetTree implements vscode.TreeDataProvider<Node> {
     if (snap.uplink) md.appendMarkdown(`  \nNobody can connect to it; keeps an uplink to ${nameOf(snap.uplink)}`);
     if (snap.webApp?.error) md.appendMarkdown(`  \n$(warning) Web app could not start: ${escapeMd(snap.webApp.error)}`);
     else if (snap.webApp?.urls?.length) md.appendMarkdown(`  \n$(device-mobile) Web app at ${snap.webApp.urls[0]} · ${snap.webApp.devices ?? 0} paired device${snap.webApp.devices === 1 ? '' : 's'}${snap.webApp.mesh ? ` · public address ${escapeMd(snap.webApp.public ?? '')}` : ''}`);
+    for (const w of snap.warnings ?? []) md.appendMarkdown(`  \n$(warning) ${escapeMd(w)}`);
     // Offline: why we cannot reach it. Relayed: why the direct path does not work.
     if (m.peer?.lastError && (!m.online || m.entry.via?.startsWith('relay:'))) md.appendMarkdown(`  \n$(warning) ${escapeMd(m.peer.lastError)}`);
     const rows = usageRows(snap.usage);
