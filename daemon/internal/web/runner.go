@@ -6,11 +6,14 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/peter-dolkens/vineyard/daemon/internal/config"
 	"github.com/peter-dolkens/vineyard/daemon/internal/mesh"
 	"github.com/peter-dolkens/vineyard/daemon/internal/model"
 )
@@ -29,6 +32,10 @@ type RunnerOptions struct {
 	// Static overrides the embedded app (development).
 	Static fs.FS
 	Logf   func(string, ...any)
+	// GateOK and AcceptMesh serve the mesh WebSocket at the public address (mesh/public.go):
+	// GateOK checks the gate header, AcceptMesh takes the connection. Without them there is no /mesh.
+	GateOK     func(values []string) bool
+	AcceptMesh func(c net.Conn, host string)
 }
 
 // Runner starts and stops the web app on request: the daemon turns it on and off as the fleet's
@@ -43,6 +50,8 @@ type Runner struct {
 	srv    *http.Server
 	listen string
 	hosts  []string
+	public string // the public address as set; mesh is its mesh URL ("" if none or invalid)
+	mesh   string
 	err    string
 	port   string
 }
@@ -55,11 +64,13 @@ func NewRunner(o RunnerOptions) *Runner {
 }
 
 // Set serves the app on listen ("" stops it). extraHosts are Host names to answer to beyond the
-// defaults (see Server.hostAllowed), for a reverse proxy or a VPN name.
-func (r *Runner) Set(listen string, extraHosts []string) error {
+// defaults (see Server.hostAllowed), for a reverse proxy or a VPN name. public is the address the
+// app is reached at from outside ("" none): its host is answered to as well, and the mesh is served
+// at its /mesh while the app runs.
+func (r *Runner) Set(listen string, extraHosts []string, public string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if listen == r.listen && strings.Join(extraHosts, ",") == strings.Join(r.hosts, ",") && (r.srv != nil || listen == "") {
+	if listen == r.listen && strings.Join(extraHosts, ",") == strings.Join(r.hosts, ",") && public == r.public && (r.srv != nil || listen == "") {
 		return nil
 	}
 	if r.srv != nil {
@@ -67,14 +78,30 @@ func (r *Runner) Set(listen string, extraHosts []string) error {
 		r.srv = nil
 		r.o.Logf("web app stopped")
 	}
-	r.listen, r.hosts, r.err, r.port = listen, extraHosts, "", ""
+	r.listen, r.hosts, r.public, r.mesh, r.err, r.port = listen, extraHosts, public, "", "", ""
 	if listen == "" {
 		return nil
 	}
+	hosts := slices.Clone(extraHosts)
+	var meshPath string
+	if public != "" {
+		u, err := config.PublicMeshURL(public)
+		if err != nil {
+			r.err = err.Error()
+			r.o.Logf("web app: %v", err)
+			return err
+		}
+		pu, _ := url.Parse(u)
+		hosts = append(hosts, pu.Hostname())
+		if r.o.GateOK != nil && r.o.AcceptMesh != nil {
+			r.mesh, meshPath = u, pu.Path
+		}
+	}
 	s, err := New(Options{
 		Bridge: r.bridge, Version: r.o.Version, Self: r.o.Self, Name: r.o.Name, Static: r.o.Static,
-		AllowHosts: extraHosts, LogFile: r.o.LogFile, Restart: r.o.Restart,
+		AllowHosts: hosts, LogFile: r.o.LogFile, Restart: r.o.Restart,
 		Devices: r.devices, Pairing: r.pairing, URLs: r.URLs,
+		MeshPath: meshPath, GateOK: r.o.GateOK, AcceptMesh: r.o.AcceptMesh,
 	})
 	if err != nil {
 		r.err = err.Error()
@@ -99,14 +126,20 @@ func (r *Runner) Set(listen string, extraHosts []string) error {
 		}
 	}()
 	r.o.Logf("web app serving on %s (pairing required; plain HTTP: securing this route is up to the user)", ln.Addr())
+	if r.mesh != "" {
+		r.o.Logf("web app: serving the mesh for %s", r.mesh)
+	}
 	return nil
 }
 
 // Status is what the machine's snapshot reports about the app.
 func (r *Runner) Status() model.WebAppStatus {
 	r.mu.Lock()
-	st := model.WebAppStatus{Listen: r.listen, Error: r.err}
+	st := model.WebAppStatus{Listen: r.listen, Public: r.public, Error: r.err}
 	running := r.srv != nil
+	if running {
+		st.Mesh = r.mesh
+	}
 	r.mu.Unlock()
 	if running {
 		st.URLs = r.URLs()

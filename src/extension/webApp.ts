@@ -11,7 +11,7 @@
 import * as vscode from 'vscode';
 import type { FleetService, MachineView } from './fleet.ts';
 import { relativeTime } from '../core/format.ts';
-import { shouldSend, wantedListen, type WebAppWish } from '../core/webApp.ts';
+import { shouldSend, wantedListen, wantedPublic, type WebAppWish } from '../core/webApp.ts';
 
 const ACK_KEY = 'vineyard.webApp.acknowledged';
 /** Bump when the warning says something new, so it is shown again. */
@@ -72,7 +72,12 @@ export class WebAppSync implements vscode.Disposable {
 
   private desired(): Desired {
     const c = vscode.workspace.getConfiguration('vineyard.webApp');
-    return { on: c.get<boolean>('enabled', false), port: c.get<number>('port', 7735), machines: c.get<string[]>('machines', []) };
+    return {
+      on: c.get<boolean>('enabled', false),
+      port: c.get<number>('port', 7735),
+      machines: c.get<string[]>('machines', []),
+      publicAddresses: c.get<Record<string, string>>('publicAddresses', {}),
+    };
   }
 
   private acknowledged(): boolean {
@@ -132,13 +137,14 @@ export class WebAppSync implements vscode.Disposable {
       if (!m.online) continue;
       const st = m.entry.snapshot.webApp;
       const listen = wantedListen(d, m);
+      const pub = wantedPublic(d, m);
       const key = `${m.id}@${m.entry.snapshot.daemonVersion ?? ''}`;
       if (this.inflight.has(m.id) || this.unsupported.has(key) || (this.retryAt.get(m.id) ?? 0) > Date.now()) continue;
-      if (!shouldSend(st, listen, at)) continue;
+      if (!shouldSend(st, listen, at, pub)) continue;
       this.inflight.add(m.id);
       this.fleet.client
-        .request('webapp', m.id, { listen, at }, 15_000)
-        .then(() => this.log.appendLine(`web app ${listen ? `on at ${listen}` : 'off'} on ${m.name}`))
+        .request('webapp', m.id, { listen, public: pub, at }, 15_000)
+        .then(() => this.log.appendLine(`web app ${listen ? `on at ${listen}${pub ? `, public address ${pub}` : ''}` : 'off'} on ${m.name}`))
         .catch((err: Error) => {
           if (st) this.retryAt.set(m.id, Date.now() + 60_000);
           else this.unsupported.add(key);

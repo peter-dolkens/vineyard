@@ -72,6 +72,16 @@ type Config struct {
 	WebAppAt int64  `json:"webAppAt,omitempty"`
 	// WebAppHosts are extra Host names the web app answers to (a reverse proxy's, a VPN name).
 	WebAppHosts []string `json:"webAppHosts,omitempty"`
+	// WebAppPublic is the public address the web app is reached at from outside, through a proxy
+	// that terminates HTTPS (e.g. "vineyard.dolkens.au"); empty is none. While the web app runs, it
+	// also serves the mesh over a WebSocket there (/mesh) and members learn it as this machine's
+	// last-resort address (publicmesh.go). Set with the web app ("webapp" op), stamped by WebAppAt.
+	WebAppPublic string `json:"webAppPublic,omitempty"`
+	// SSHRoutes are SSH destinations (as `ssh` takes them, so ~/.ssh/config applies) that put this
+	// machine on another network: when no direct address or relay reaches a member, the daemon runs
+	// `ssh -W <member address> <route>` and talks fleet TLS through it. This machine's own setting,
+	// never set over the mesh. See mesh/sshroute.go.
+	SSHRoutes []string `json:"sshRoutes,omitempty"`
 	// AgentTools are the Vineyard tools (model.AgentTool*) this machine gives the sessions it starts,
 	// through the `vineyardd mcp` server; empty (the default) gives none. VS Code's
 	// vineyard.agentTools settings set it over the mesh ("agenttools" op), stamping AgentToolsAt so

@@ -814,6 +814,15 @@
           "scope": "application",
           "markdownDescription": "Machine names or ids that serve the web app when `#vineyard.webApp.enabled#` is on. Empty: every machine in the fleet."
         },
+        "vineyard.webApp.publicAddresses": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "scope": "application",
+          "markdownDescription": "Public addresses for machines that serve the web app behind an HTTPS proxy, by machine name or id, e.g. `{ \"falcon\": \"vineyard.example.com\" }`.\n\nWhile its web app runs, such a machine also carries the fleet's mesh at `<address>/mesh` (a WebSocket, with the fleet's own mTLS end to end inside it). Other machines learn the address and use it **only when no direct address and no relay through another member works**. Have the proxy refuse `/mesh` requests without the header printed by `vineyardd mesh-gate` on that machine, so strangers never reach it."
+        },
         "vineyard.experimental.claudeAccounts": {
           "type": "boolean",
           "default": false,

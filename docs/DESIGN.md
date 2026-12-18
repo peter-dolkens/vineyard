@@ -51,6 +51,27 @@ use it.
   splice, so the relay copies ciphertext only, then the ordinary hello and serve loop. Links carry a
   `via` (`direct` or `relay:<id>`), a direct link always replaces a relayed one, relays only use direct
   links so tunnels never chain, and nothing is relayed unless someone watches the target.
+* **Public addresses, last.** A machine whose web app has a public address (`webAppPublic`, set with
+  `req webapp {listen, public, at}` from `vineyard.webApp.publicAddresses`) serves the mesh as a
+  WebSocket at `<address>/mesh` while the app runs, and its hello lists the URL (`public`). Members
+  keep it apart from `addrs` (so it never becomes a primary or evicts one), pass it on in their peer
+  lists, and believe the machine's own hello over second-hand news, including when it lists none. A
+  dial tries the target's direct addresses, then a relay through a member reached directly or over a
+  public address, waiting for other in-flight dials first so a relay gets its chance, then this
+  machine's SSH routes, and only then the public URLs, one at a time; relays and callbacks use public URLs after direct ones too. The
+  request carries `X-Vineyard-Fleet`, a hash of each fleet root (`vineyardd mesh-gate`); without a
+  match the web server answers 404. Inside, the strict fleet TLS runs end to end (no invites), and
+  the link's `via` is `public:<host>`: direct beats relayed beats public when two links meet, and the
+  same event-driven probes heal a public link to a direct one. The dialling side sends a WebSocket
+  ping every 30 s, under the idle limit of proxies such as Cloudflare (100 s).
+* **SSH routes.** `sshRoutes` in a machine's own config.json lists SSH destinations that put it on
+  another network; it never travels in the mesh, since only that machine's `~/.ssh/config` makes it
+  work. After direct addresses and relays (and before public URLs), a dial runs
+  `ssh -o BatchMode=yes … -W <address> -- <route>` for each route and each of the member's first four
+  addresses, uses ssh's stdin and stdout as the connection, and runs fleet TLS inside. The link's
+  `via` is `ssh:<route>`, ranked after relayed and before public; ssh's stderr tail goes into the
+  peer's error. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
+  `ServerAliveInterval=30` keeps proxies such as Cloudflare from closing an idle link.
 * **Healing is event-driven.** A relayed peer's direct addresses are tried again when it (or anyone's
   hello) reports an address we did not have, and when another viewer attaches; a direct link that
   answers replaces the relayed one on both sides. There is no retry timer.
@@ -280,7 +301,7 @@ tail -f ~/.vineyard/vineyardd.log
 
 | Message | Direction | Purpose |
 | --- | --- | --- |
-| `hello {role: peer\|viewer, machineId, listen, addrs, peers, uplink, uplinks, revokedKeys, vouches, reissue}` | both | identity, every address it answers on, every other member it knows, whether this may be an uplink, which machines hold an uplink to the sender, revoked keys, vouches it carries and a re-issue in grace (once per connection) |
+| `hello {role: peer\|viewer, machineId, listen, addrs, public, peers, uplink, uplinks, revokedKeys, vouches, reissue}` | both | identity, every address it answers on, its public mesh URLs, every other member it knows, whether this may be an uplink, which machines hold an uplink to the sender, revoked keys, vouches it carries and a re-issue in grace (once per connection) |
 | `req dialback {addrs}` → `{reachable}` / `uplink` | peer→peer | "can you connect to me?"; mark this link as an uplink |
 | `subscribe` / `unsubscribe` | peer→peer | "push me your snapshot on change" |
 | `snapshot {snapshot}` | peer→subscriber | full self-report (idempotent, newest `at` wins) |

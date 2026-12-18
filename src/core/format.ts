@@ -81,11 +81,13 @@ export function tildify(p: string, home: string | undefined): string {
 
 /**
  * How a machine's state reaches us, for the machine tooltip: "direct", "relay through forge",
- * "reported by forge". nameOf turns a machine id into its display name.
+ * "public address vineyard.example.com", "SSH route bastion", "reported by forge". nameOf turns a machine id into its display name.
  */
 export function describeVia(via: string | undefined, nameOf: (id: string) => string = (id) => id): string {
   if (!via) return '';
   if (via.startsWith('relay:')) return `relay through ${nameOf(via.slice('relay:'.length))}`;
+  if (via.startsWith('public:')) return `public address ${via.slice('public:'.length)}`;
+  if (via.startsWith('ssh:')) return `SSH route ${via.slice('ssh:'.length)}`;
   if (via.startsWith('reported:')) return `reported by ${nameOf(via.slice('reported:'.length))}`;
   if (via === 'self') return 'this machine';
   return via;

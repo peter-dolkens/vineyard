@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -366,7 +367,7 @@ func TestRunnerStartsAndStops(t *testing.T) {
 	if _, err := r.Pair(); err == nil {
 		t.Fatal("pairing code minted while the app is off")
 	}
-	if err := r.Set("127.0.0.1:0", nil); err != nil {
+	if err := r.Set("127.0.0.1:0", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	st := r.Status()
@@ -382,7 +383,7 @@ func TestRunnerStartsAndStops(t *testing.T) {
 	if err != nil || !strings.Contains(string(raw), st.URLs[0]+"/#pair=") {
 		t.Fatalf("pair: %s %v", raw, err)
 	}
-	if err := r.Set("", nil); err != nil {
+	if err := r.Set("", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := http.Get(st.URLs[0] + "/api/info"); err == nil {
@@ -452,5 +453,85 @@ func TestIndexInlineScriptHashInCSP(t *testing.T) {
 	want := "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
 	if !strings.Contains(page, "script-src 'self' "+want+";") {
 		t.Fatalf("CSP script-src lacks %s", want)
+	}
+}
+
+// With a public address the app answers to its host name and serves the mesh WebSocket at /mesh to
+// requests carrying the gate; everything else there gets a 404. Without one there is no /mesh.
+func TestRunnerServesMeshAtPublicAddress(t *testing.T) {
+	f := &fakeDaemon{closed: make(chan struct{}, 4)}
+	accepted := make(chan string, 1)
+	r := NewRunner(RunnerOptions{
+		Dial: f.dial, Name: "falcon", DevicesFile: t.TempDir() + "/d.json",
+		GateOK:     func(v []string) bool { return slices.Contains(v, "good") },
+		AcceptMesh: func(c net.Conn, host string) { c.Close(); accepted <- host },
+	})
+	if err := r.Set("127.0.0.1:0", nil, "Vineyard.Example.com"); err != nil {
+		t.Fatal(err)
+	}
+	defer r.Set("", nil, "")
+	st := r.Status()
+	if st.Mesh != "wss://vineyard.example.com/mesh" || st.Public != "Vineyard.Example.com" {
+		t.Fatalf("status %+v", st)
+	}
+	get := func(gate string, ws bool) int {
+		req, _ := http.NewRequest(http.MethodGet, st.URLs[0]+"/mesh", nil)
+		req.Host = "vineyard.example.com"
+		if gate != "" {
+			req.Header.Set("X-Vineyard-Fleet", gate)
+		}
+		if ws {
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Sec-WebSocket-Version", "13")
+			req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		}
+		res, err := http.DefaultTransport.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if c := get("", true); c != http.StatusNotFound {
+		t.Fatalf("no gate: %d", c)
+	}
+	if c := get("bad", true); c != http.StatusNotFound {
+		t.Fatalf("wrong gate: %d", c)
+	}
+	if c := get("good", true); c != http.StatusSwitchingProtocols {
+		t.Fatalf("right gate: %d", c)
+	}
+	select {
+	case h := <-accepted:
+		if h != "vineyard.example.com" {
+			t.Fatalf("accepted for host %q", h)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("connection not handed to the mesh")
+	}
+
+	// No public address: no mesh URL, and /mesh is just a missing file.
+	if err := r.Set("127.0.0.1:0", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	st = r.Status()
+	if st.Mesh != "" {
+		t.Fatalf("mesh served without a public address: %+v", st)
+	}
+	req, _ := http.NewRequest(http.MethodGet, st.URLs[0]+"/mesh", nil)
+	req.Header.Set("X-Vineyard-Fleet", "good")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound || len(accepted) != 0 {
+		t.Fatalf("/mesh without a public address: %d", res.StatusCode)
+	}
+
+	// A bad public address is an error the snapshot shows, not a silently open route.
+	if err := r.Set("127.0.0.1:0", nil, "ftp://nope"); err == nil || r.Status().Error == "" {
+		t.Fatalf("bad public address accepted: %v %+v", err, r.Status())
 	}
 }

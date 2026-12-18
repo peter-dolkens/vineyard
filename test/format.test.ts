@@ -29,6 +29,8 @@ test('describeVia names relays and reporters', () => {
   const nameOf = (id: string) => names[id] ?? id;
   assert.equal(describeVia('relay:forge.local', nameOf), 'relay through forge');
   assert.equal(describeVia('reported:forge.local', nameOf), 'reported by forge');
+  assert.equal(describeVia('public:vineyard.example.com', nameOf), 'public address vineyard.example.com');
+  assert.equal(describeVia('ssh:bastion.example.com', nameOf), 'SSH route bastion.example.com');
   assert.equal(describeVia('direct'), 'direct');
   assert.equal(describeVia(undefined), '');
 });

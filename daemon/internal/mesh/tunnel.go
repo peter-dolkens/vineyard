@@ -101,7 +101,7 @@ func (n *Node) relayCandidates(target string) []*peerState {
 	}
 	var out []*peerState
 	for id, q := range n.peers {
-		if id == target || q.link == nil || q.link.via != "" || len(q.addrs) == 0 {
+		if id == target || q.link == nil || q.link.relayed() || (len(q.addrs) == 0 && len(q.public) == 0) {
 			continue
 		}
 		out = append(out, q)
@@ -145,8 +145,9 @@ func (n *Node) viaRelay(target string) (net.Conn, string, error) {
 func (n *Node) askRelay(r *peerState, target string) (net.Conn, error) {
 	n.mu.Lock()
 	addrs := append([]string(nil), r.addrs...)
+	public := append([]string(nil), r.public...)
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(r.id, addrs)
+	raw, _, err := n.dialAddrs(r.id, addrs, public)
 	if err != nil {
 		return nil, err
 	}
@@ -197,11 +198,12 @@ func (n *Node) handleTunnel(raw net.Conn, rd *bufio.Reader, t protocol.Tunnel) {
 	}
 	n.mu.Lock()
 	p := n.peers[t.Target]
-	var addrs []string
+	var addrs, public []string
 	var existing *link
 	if p != nil {
 		addrs = append(addrs, p.addrs...)
-		if p.link != nil && p.link.via == "" {
+		public = append(public, p.public...)
+		if p.link != nil && !p.link.relayed() {
 			existing = p.link
 		}
 	}
@@ -213,8 +215,8 @@ func (n *Node) handleTunnel(raw net.Conn, rd *bufio.Reader, t protocol.Tunnel) {
 
 	// Leg 2, first choice: dial the target ourselves.
 	var far legConn
-	if len(addrs) > 0 {
-		if tc, used, err := n.dialAddrs(t.Target, addrs); err == nil {
+	if len(addrs) > 0 || len(public) > 0 {
+		if tc, used, err := n.dialAddrs(t.Target, addrs, public); err == nil {
 			if err := writeLine(tc, protocol.Tunnel{T: "tunnel-in", ID: t.ID, From: t.From, Relay: n.cfg.MachineID}); err == nil {
 				far = legConn{raw: tc, rd: bufio.NewReaderSize(tc, firstLineMax)}
 				n.logf("relay %s -> %s: dialled %s", t.From, t.Target, used)
@@ -287,12 +289,13 @@ func (n *Node) handleTunnelIn(raw net.Conn, rd *bufio.Reader, t protocol.Tunnel)
 // for the requester whose handshake arrives through the splice.
 func (n *Node) callBack(relayID string, t protocol.Tunnel) {
 	n.mu.Lock()
-	var addrs []string
+	var addrs, public []string
 	if r := n.peers[relayID]; r != nil {
 		addrs = append(addrs, r.addrs...)
+		public = append(public, r.public...)
 	}
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(relayID, addrs)
+	raw, _, err := n.dialAddrs(relayID, addrs, public)
 	if err != nil {
 		n.logf("relay callback to %s for %s failed: %v", relayID, t.From, err)
 		return

@@ -17,6 +17,9 @@ type PeerAddr struct {
 	MachineID string   `json:"machineId"`
 	Addr      string   `json:"addr"` // host:port
 	Addrs     []string `json:"addrs,omitempty"`
+	// Public are the machine's public mesh URLs (config.PublicMeshURL), dialled only after every
+	// direct address and every relay has failed. Kept apart from Addrs so they never displace one.
+	Public []string `json:"public,omitempty"`
 	// Added is when someone last deliberately added this machine (Add Machine, an invite, peer add),
 	// Unix ms. It beats any removal recorded before it; see Removal.
 	Added int64 `json:"added,omitempty"`
@@ -92,6 +95,9 @@ type Hello struct {
 	// Addrs lists every address the sender can be reached at (advertised name first, then LAN IPs),
 	// so peers survive stale DNS and DHCP changes without anyone editing config.
 	Addrs []string `json:"addrs,omitempty"`
+	// Public are the sender's public mesh URLs, present while its web app serves the mesh behind a
+	// public address. Members dial them last; see config/publicmesh.go.
+	Public []string `json:"public,omitempty"`
 	// Peers is every other member the sender knows and how to reach it, sent once per connection so
 	// a machine that can reach any one member learns about all of them. It is never re-broadcast.
 	Peers []PeerAddr `json:"peers,omitempty"`
@@ -202,7 +208,9 @@ type PeerStatus struct {
 	MachineID string `json:"machineId"`
 	Addr      string `json:"addr"`
 	Connected bool   `json:"connected"`
-	// Via is how the link runs: "direct", or "relay:<machine id>" when another member relays it.
+	// Via is how the link runs: "direct", "relay:<machine id>" when another member relays it,
+	// "ssh:<route>" through one of our SSH routes (mesh/sshroute.go), or "public:<host>" over the
+	// machine's public address (config/publicmesh.go).
 	Via string `json:"via,omitempty"`
 	// LastError is why the last dial failed. While relayed it says why the direct path did not work.
 	LastError string `json:"lastError,omitempty"`
@@ -514,6 +522,9 @@ type StopTaskArgs struct {
 type WebAppArgs struct {
 	Listen string `json:"listen"`
 	At     int64  `json:"at"`
+	// Public is the address the app is reached at from outside (config.WebAppPublic); "" clears it.
+	// nil, from a VS Code that predates it, keeps the machine's own.
+	Public *string `json:"public,omitempty"`
 }
 
 // WebRevokeArgs signs one paired web app device out, or all of them ("webrevoke").

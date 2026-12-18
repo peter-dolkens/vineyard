@@ -347,6 +347,10 @@ export interface AgentToolsStatus {
  */
 export interface WebAppStatus {
   listen?: string;
+  /** The public address as set (vineyard.webApp.publicAddresses). */
+  public?: string;
+  /** The mesh URL members are told while the app runs at that public address. */
+  mesh?: string;
   urls?: string[];
   error?: string;
   at?: number;
@@ -365,7 +369,7 @@ export interface PeerStatus {
   machineId: string;
   addr: string;
   connected: boolean;
-  /** "direct", or "relay:<machine id>" when another member relays the link. */
+  /** "direct", "relay:<machine id>" when another member relays the link, "ssh:<route>" or "public:<host>". */
   via?: string;
   /** Why the last dial failed; while relayed, why the direct path did not work. */
   lastError?: string;

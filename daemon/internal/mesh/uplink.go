@@ -230,18 +230,19 @@ func (n *Node) probeArrived(nonce string) {
 // hello that it may become an uplink.
 func (n *Node) linkTo(m *peerState) (l *link, own bool, err error) {
 	n.mu.Lock()
-	if m.link != nil && m.link.via == "" {
+	if m.link != nil && !m.link.relayed() {
 		l = m.link
 		n.mu.Unlock()
 		return l, false, nil
 	}
 	addrs := append([]string(nil), m.addrs...)
+	public := append([]string(nil), m.public...)
 	n.mu.Unlock()
-	raw, _, err := n.dialAddrs(m.id, addrs)
+	raw, used, err := n.dialAddrs(m.id, addrs, public)
 	if err != nil {
 		return nil, false, err
 	}
-	l = &link{conn: NewConn(raw), outbound: true, peerID: m.id, uplink: true}
+	l = &link{conn: NewConn(raw), outbound: true, peerID: m.id, uplink: true, via: viaFor(used)}
 	h := n.hello("peer")
 	h.Uplink = true
 	if err := l.conn.Send(h); err != nil {
@@ -292,7 +293,7 @@ func (n *Node) answerDialback(l *link, r protocol.Request) {
 	}
 	n.mu.Unlock()
 	res := protocol.DialbackResult{}
-	if raw, _, err := n.dialAddrs(l.peerID, addrs); err == nil {
+	if raw, _, err := n.dialDirect(l.peerID, addrs); err == nil {
 		err := writeLine(raw, protocol.Probe{T: "probe", Nonce: a.Nonce})
 		// Give the line a moment to land before closing, so the asker sees the nonce.
 		time.Sleep(100 * time.Millisecond)
