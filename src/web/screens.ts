@@ -419,6 +419,7 @@ export class MachineScreen extends Screen {
 
     const sections: Section[] = [{ key: 'hero', block: heroEl }];
     if (!m.online && !snap.at) sections.push({ key: 'never', block: messageCard('Never reported', problem ?? 'This machine is in the fleet but has not answered yet.', 'warn') });
+    (snap.warnings ?? []).forEach((w, i) => sections.push({ key: `warning-${i}`, block: messageCard('Needs attention', w, 'warn') }));
 
     const ws = workspacesFor(m, p);
     sections.push({

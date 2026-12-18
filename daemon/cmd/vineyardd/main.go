@@ -191,6 +191,12 @@ func cmdRun() error {
 		}
 	}
 	logger := log.New(logOut, "", log.LstdFlags)
+	// A user service without linger dies with the last login session; say so where it will be seen.
+	var warnings []string
+	if w := service.LingerWarning(); w != "" {
+		logger.Printf("WARNING: %s", w)
+		warnings = append(warnings, w)
+	}
 	service.CleanStaged()      // leftovers from a previous self-upgrade
 	service.CleanDist(Version) // stored builds of versions we no longer distribute
 	collector := claude.NewCollector(cfg.ClaudeDir, cfg.TailLines)
@@ -276,7 +282,7 @@ func cmdRun() error {
 				workspaces = claude.Regroup(cfg.MachineID, agents, workspaces)
 				usage = mgr.LatestUsage()
 			}
-			return model.Snapshot{Host: r.Host, Agents: agents, Workspaces: workspaces, HasClaude: r.HasClaude, Usage: usage}
+			return model.Snapshot{Host: r.Host, Agents: agents, Workspaces: workspaces, HasClaude: r.HasClaude, Usage: usage, Warnings: warnings}
 		},
 	})
 	if err != nil {

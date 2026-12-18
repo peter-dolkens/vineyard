@@ -66,9 +66,11 @@ This takes a few seconds and does three things:
 Your local agents appear within a second. The Vineyard output channel opens alongside and shows each
 step; if anything fails, the reason is there.
 
-> **Linux:** the daemon runs as a systemd *user* unit, which normally starts at login. If you want it
-> running after a reboot before anyone logs in, run `loginctl enable-linger` once. The installer
-> reminds you when it is off.
+> **Linux:** the daemon runs as a systemd *user* unit. Without linger, your user's systemd manager
+> (and the daemon with it) stops when your last login session ends and does not start at boot, so
+> every install and upgrade runs `loginctl enable-linger` for you. Where polkit does not allow that,
+> the install says so, the daemon logs a warning, and the machine shows it in Vineyard; have an
+> administrator run `sudo loginctl enable-linger <user>` once.
 
 ## 2a. Join a machine with an invite code
 
