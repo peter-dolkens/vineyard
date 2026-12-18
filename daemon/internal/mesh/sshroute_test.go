@@ -208,6 +208,9 @@ func TestSSHRouteRestsAfterFailing(t *testing.T) {
 	if !failed.IsZero() {
 		t.Fatal("still resting after lapwing connected")
 	}
+	// register saves config and cache in the background; let that finish before the temp dir goes.
+	theirs.Close()
+	time.Sleep(300 * time.Millisecond)
 }
 
 // The route and address that reached a member are remembered, tried first next time, and forgotten

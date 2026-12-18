@@ -281,14 +281,27 @@ func (c *wsConn) nextFrame() error {
 	return fmt.Errorf("websocket: unexpected opcode %d", op)
 }
 
+// wsMaxWrite bounds one outgoing frame (well under the wsMaxFrame a reader accepts). Write splits
+// anything longer into several binary frames, which the reading side joins back into one stream.
+const wsMaxWrite = 1 << 20
+
 func (c *wsConn) Write(p []byte) (int, error) {
-	if err := c.writeFrame(opBinary, p); err != nil {
-		return 0, err
+	written := 0
+	for len(p) > 0 {
+		chunk := p[:min(len(p), wsMaxWrite)]
+		if err := c.writeFrame(opBinary, chunk); err != nil {
+			return written, err
+		}
+		written += len(chunk)
+		p = p[len(chunk):]
 	}
-	return len(p), nil
+	return written, nil
 }
 
 func (c *wsConn) writeFrame(op byte, p []byte) error {
+	if len(p) > wsMaxWrite {
+		return errors.New("websocket: frame too large")
+	}
 	hdr := make([]byte, 0, 14+len(p))
 	hdr = append(hdr, 0x80|op)
 	var mbit byte
