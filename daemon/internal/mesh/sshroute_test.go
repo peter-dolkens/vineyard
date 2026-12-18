@@ -209,3 +209,85 @@ func TestSSHRouteRestsAfterFailing(t *testing.T) {
 		t.Fatal("still resting after lapwing connected")
 	}
 }
+
+// The route and address that reached a member are remembered, tried first next time, and forgotten
+// once a direct address answers.
+func TestSSHRouteRemembersWhatWorked(t *testing.T) {
+	newMeshDir(t)
+	falcon, falconAddr := meshNode(t, "falcon")
+	atelier, _ := meshNode(t, "atelier")
+	runNodes(t, falcon)
+	fakeSSH(atelier, "denied", "home-bastion")
+	runs := 0
+	inner := atelier.sshCommand
+	atelier.sshCommand = func(args []string) *exec.Cmd { runs++; return inner(args) }
+
+	if _, used, err := atelier.dialSSH("falcon", atelier.sshRoutes(), []string{"127.0.0.1:1", falconAddr}); err != nil || used != "ssh:home-bastion" {
+		t.Fatalf("first dial: %q %v", used, err)
+	}
+	atelier.mu.Lock()
+	hint := atelier.cfg.SSHLast["falcon"]
+	atelier.mu.Unlock()
+	if hint != "home-bastion "+falconAddr {
+		t.Fatalf("hint %q", hint)
+	}
+	runs = 0
+	tc, _, err := atelier.dialSSH("falcon", atelier.sshRoutes(), []string{"127.0.0.1:1", falconAddr})
+	if err != nil || runs != 1 {
+		t.Fatalf("second dial took %d runs: %v", runs, err)
+	}
+	tc.Close()
+	tc, used, err := atelier.dialFirst("falcon", []string{falconAddr})
+	if err != nil || used != falconAddr {
+		t.Fatalf("direct: %q %v", used, err)
+	}
+	tc.Close()
+	atelier.setSSHHint("falcon", "") // as dial does when the direct link registers
+	if _, _, ok := atelier.sshHint("falcon"); ok {
+		t.Fatal("hint kept after a direct connection")
+	}
+}
+
+// Away from a member's network its direct addresses only time out. With an SSH history the route
+// starts after sshHeadStart instead of after the whole direct timeout.
+func TestSSHRouteRacesAHangingDirectAddress(t *testing.T) {
+	newMeshDir(t)
+	falcon, falconAddr := meshNode(t, "falcon")
+	atelier, _ := meshNode(t, "atelier")
+	runNodes(t, falcon)
+	hang, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hang.Close()
+	go func() {
+		for {
+			c, err := hang.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close() // accept and say nothing: a TLS handshake that never finishes
+		}
+	}()
+	hangAddr := hang.Addr().String()
+	fakeSSH(atelier, "home-bastion")
+	inner := atelier.sshCommand
+	atelier.sshCommand = func(args []string) *exec.Cmd { // the bastion reaches falcon at hangAddr
+		args = slices.Clone(args)
+		if i := slices.Index(args, hangAddr); i >= 0 {
+			args[i] = falconAddr
+		}
+		return inner(args)
+	}
+	atelier.setSSHHint("falcon", "home-bastion "+hangAddr)
+
+	start := time.Now()
+	tc, used, err := atelier.dialFirst("falcon", []string{hangAddr})
+	if err != nil || used != "ssh:home-bastion" {
+		t.Fatalf("%q %v", used, err)
+	}
+	tc.Close()
+	if d := time.Since(start); d >= dialTimeout {
+		t.Fatalf("took %v: waited for the direct timeout", d)
+	}
+}

@@ -487,7 +487,7 @@ func (n *Node) dialLastResort(want string, addrs, public []string) (*tls.Conn, s
 // dialAddrs reaches a member any way this node can on its own: direct addresses first, then the
 // last resorts. Relays, callbacks and uplinks use it; dial adds a relay between the two.
 func (n *Node) dialAddrs(want string, addrs, public []string) (*tls.Conn, string, error) {
-	tc, used, err := n.dialDirect(want, addrs)
+	tc, used, err := n.dialFirst(want, addrs)
 	if err == nil || !n.hasLastResort(public) {
 		return tc, used, err
 	}
@@ -519,9 +519,15 @@ func (n *Node) dial(p *peerState) {
 	candidates := append([]string(nil), p.addrs...)
 	public := append([]string(nil), p.public...)
 	n.mu.Unlock()
-	raw, used, err := n.dialDirect(p.id, candidates)
+	raw, used, err := n.dialFirst(p.id, candidates)
 	var conn net.Conn = raw
-	via := ""
+	via := viaFor(used)
+	if err == nil && via != "" {
+		n.logf("peer %s: no direct address answered within %v; connecting %s", p.id, sshHeadStart, describeHow(via))
+		n.mu.Lock()
+		p.lastErr = fmt.Sprintf("direct: no answer within %v", sshHeadStart)
+		n.mu.Unlock()
+	}
 	if err != nil {
 		conn, via, err = n.dialIndirect(p, candidates, public, err)
 	}
@@ -546,6 +552,9 @@ func (n *Node) dial(p *peerState) {
 	p.backoff = 0
 	if via == "" {
 		p.lastErr = ""
+	}
+	if via == "" {
+		defer n.setSSHHint(p.id, "") // reachable directly: no need to race SSH against it next time
 	}
 	persist := false
 	if via == "" && used != "" && used != p.addr {
@@ -1059,6 +1068,7 @@ func (n *Node) probeDirect(p *peerState) {
 		}
 	}
 	n.logf("peer %s: direct address %s answers; leaving %s", p.id, used, p.link.via)
+	n.setSSHHint(p.id, "")
 	l := &link{conn: NewConn(raw), outbound: true, peerID: p.id}
 	if err := l.conn.Send(n.hello("peer")); err != nil {
 		l.conn.Close()

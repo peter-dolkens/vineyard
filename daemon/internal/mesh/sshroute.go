@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,11 +78,18 @@ func (n *Node) dialSSH(want string, routes, addrs []string) (*tls.Conn, string, 
 	if len(targets) == 0 {
 		return nil, "", errors.New("no address to reach through an SSH route")
 	}
+	// What worked last time goes first: a member's address list often starts with one that only
+	// answers on another network.
+	if hr, ht, ok := n.sshHint(want); ok {
+		routes = moveFirst(routes, hr)
+		targets = moveFirst(targets, ht)
+	}
 	var errs []string
 	for _, r := range routes {
 		for _, t := range targets {
 			tc, err := n.dialSSHOne(want, r, t)
 			if err == nil {
+				n.setSSHHint(want, r+" "+t)
 				return tc, "ssh:" + r, nil
 			}
 			errs = append(errs, fmt.Sprintf("ssh %s to %s: %v", r, t, err))
@@ -348,4 +356,120 @@ func describeHow(via string) string {
 		return "relaying through " + r
 	}
 	return describeLastResort(via)
+}
+
+// sshHeadStart is how long direct addresses have to themselves before a member last reached over
+// an SSH route is dialled through it as well. On the member's own network a direct address answers
+// well inside it, and ssh never starts.
+const sshHeadStart = time.Second
+
+func moveFirst(list []string, s string) []string {
+	if i := slices.Index(list, s); i > 0 {
+		out := append([]string{s}, list[:i]...)
+		return append(out, list[i+1:]...)
+	}
+	return list
+}
+
+// sshHint is the route and address that last reached want through an SSH route, if any.
+func (n *Node) sshHint(want string) (route, target string, ok bool) {
+	if want == "" {
+		return "", "", false
+	}
+	n.mu.Lock()
+	h := n.cfg.SSHLast[want]
+	n.mu.Unlock()
+	route, target, ok = strings.Cut(h, " ")
+	return route, target, ok && validSSHRoute(route) && target != ""
+}
+
+// setSSHHint records (h != "") or forgets (h == "") how want was last reached over SSH.
+func (n *Node) setSSHHint(want, h string) {
+	if want == "" {
+		return
+	}
+	n.mu.Lock()
+	if n.cfg.SSHLast[want] == h {
+		n.mu.Unlock()
+		return
+	}
+	if h == "" {
+		delete(n.cfg.SSHLast, want)
+	} else {
+		if n.cfg.SSHLast == nil {
+			n.cfg.SSHLast = map[string]string{}
+		}
+		n.cfg.SSHLast[want] = h
+	}
+	n.mu.Unlock()
+	if err := n.saveConfig(); err != nil {
+		n.logf("save config: %v", err)
+	}
+}
+
+// dialFirst is a member's own addresses, raced against our SSH route to it when that is how it was
+// last reached: away from its network, the direct addresses only time out, and waiting for them
+// (and for relays) is what made SSH links slow to come up. Direct gets sshHeadStart to itself; the
+// first to connect wins and the other is closed. Without an SSH history it is plain dialDirect.
+func (n *Node) dialFirst(want string, addrs []string) (*tls.Conn, string, error) {
+	if _, _, ok := n.sshHint(want); !ok || len(n.sshRoutes()) == 0 {
+		return n.dialDirect(want, addrs)
+	}
+	type result struct {
+		tc   *tls.Conn
+		used string
+		err  error
+	}
+	direct := make(chan result, 1)
+	go func() {
+		tc, used, err := n.dialDirect(want, addrs)
+		direct <- result{tc, used, err}
+	}()
+	var directErr error
+	select {
+	case r := <-direct:
+		if r.err == nil {
+			return r.tc, r.used, nil
+		}
+		directErr, direct = r.err, nil
+	case <-time.After(sshHeadStart):
+	}
+	viaSSH := make(chan result, 1)
+	go func() {
+		tc, used, err := n.dialSSHFor(want, addrs)
+		viaSSH <- result{tc, used, err}
+	}()
+	var sshErr error
+	for direct != nil || viaSSH != nil {
+		var r result
+		fromDirect := false
+		select {
+		case r = <-direct:
+			fromDirect, direct = true, nil
+		case r = <-viaSSH:
+			viaSSH = nil
+		}
+		if r.err != nil {
+			if fromDirect {
+				directErr = r.err
+			} else {
+				sshErr = r.err
+			}
+			continue
+		}
+		for _, rest := range []chan result{direct, viaSSH} { // close the loser when it lands
+			if rest != nil {
+				go func() {
+					if o := <-rest; o.tc != nil {
+						o.tc.Close()
+					}
+				}()
+			}
+		}
+		return r.tc, r.used, nil
+	}
+	if sshErr != nil && !errors.Is(sshErr, errNoSSH) {
+		return nil, "", fmt.Errorf("%w; %v", directErr, sshErr)
+	}
+	return nil, "", directErr
 }

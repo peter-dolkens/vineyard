@@ -232,6 +232,7 @@ func (n *Node) probeArrived(nonce string) {
 // linkTo returns a direct link to m: the existing one, or a fresh one (own=true) that says in its
 // hello that it may become an uplink.
 func (n *Node) linkTo(m *peerState) (l *link, own bool, err error) {
+	n.waitForDial(m)
 	n.mu.Lock()
 	if m.link != nil && !m.link.relayed() {
 		l = m.link
@@ -328,4 +329,23 @@ func linkIdle(l *link) time.Duration {
 		return uplinkDeadAfter
 	}
 	return deadAfter
+}
+
+// uplinkDialWait bounds how long linkTo waits for a dial to m already under way.
+const uplinkDialWait = dialTimeout + 2*sshAttempt
+
+// waitForDial lets a dial to m that is already under way (watching just started) finish before
+// linkTo opens a link of its own, so the two do not each open one and race: over a slow path such
+// as an SSH route both would land, and the far end would close the first.
+func (n *Node) waitForDial(m *peerState) {
+	deadline := time.Now().Add(uplinkDialWait)
+	for time.Now().Before(deadline) {
+		n.mu.Lock()
+		busy := m.dialing && m.link == nil
+		n.mu.Unlock()
+		if !busy {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

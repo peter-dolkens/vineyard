@@ -224,7 +224,9 @@ one member is enough; the rest come through it as relays. The tooltip says *Onli
 bastion.example.com*. Routes are tried after relays and before public addresses, except that when
 every member that could relay is itself reached over SSH, the route goes straight to the target
 instead. A machine the routes cannot reach (it is off, say) is not tried through them again until
-it is seen again or this machine moves network.
+it is seen again or this machine moves network. The route and address that worked are remembered, so after
+the first time a machine away from home starts its routes one second into a dial instead of waiting
+for every direct address to time out.
 
 **A public address as the last resort.** If one machine's web app is reachable from anywhere through
 an HTTPS proxy, name its address in `vineyard.webApp.publicAddresses` (see the

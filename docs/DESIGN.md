@@ -76,7 +76,12 @@ use it.
   relay staying up. A peer the routes failed to reach is not tried through them again until it is
   seen (it connects, a member reports it seen since, or it gains an address), this machine's
   addresses change, watching starts, or 30 minutes pass, so a machine that is off costs one round of
-  ssh rather than one per retry. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
+  ssh rather than one per retry. The route and address that last reached a member are kept in
+  `sshLast` (local config, cleared when a direct link to it comes up): they are tried first, and the
+  next dial to that member starts them after a one-second head start for its direct addresses rather
+  than after the whole direct timeout, so a laptop away from home reconnects in seconds. Whichever
+  connects first is kept and the other closed. An uplink check waits for a dial already under way
+  to the same member instead of opening a second link. Relays, callbacks and uplinks use routes too, after direct addresses. ssh's
   `ServerAliveInterval=30` keeps proxies such as Cloudflare from closing an idle link.
 * **Healing is event-driven.** A relayed peer's direct addresses are tried again when it (or anyone's
   hello) reports an address we did not have, and when another viewer attaches; a direct link that

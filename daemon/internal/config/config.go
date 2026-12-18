@@ -82,6 +82,9 @@ type Config struct {
 	// `ssh -W <member address> <route>` and talks fleet TLS through it. This machine's own setting,
 	// never set over the mesh. See mesh/sshroute.go.
 	SSHRoutes []string `json:"sshRoutes,omitempty"`
+	// SSHLast is, per member, the route and address ("<route> <host:port>") that last reached it
+	// through SSHRoutes: tried first next time, and raced against a slow direct dial (sshroute.go).
+	SSHLast map[string]string `json:"sshLast,omitempty"`
 	// AgentTools are the Vineyard tools (model.AgentTool*) this machine gives the sessions it starts,
 	// through the `vineyardd mcp` server; empty (the default) gives none. VS Code's
 	// vineyard.agentTools settings set it over the mesh ("agenttools" op), stamping AgentToolsAt so
