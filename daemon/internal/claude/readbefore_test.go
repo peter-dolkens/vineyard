@@ -151,3 +151,29 @@ func TestReadBeforePagesCoverTheFileExactlyOnce(t *testing.T) {
 		}
 	}
 }
+
+// A line longer than the read window (a transcript entry carrying a large PDF) must not stall a
+// reader stepping forward: ReadFrom skips it once it is complete and goes on to the lines after it.
+func TestReadFromSkipsALineLongerThanTheWindow(t *testing.T) {
+	big := strings.Repeat("x", 300<<10) // longer than the 64 KiB window and the 64 KiB scan chunk
+	path := write(t, "one\n"+big)
+	lines, next, _, err := ReadFrom(path, 0, 64<<10)
+	if err != nil || strings.Join(toStrings(lines), ",") != "one" || next != 4 {
+		t.Fatalf("first read = %q next %d err %v", toStrings(lines), next, err)
+	}
+	// Still being written: nothing to skip yet, wait for it.
+	if lines, n, _, _ := ReadFrom(path, next, 64<<10); len(lines) != 0 || n != next {
+		t.Fatalf("unfinished long line: %q next %d", toStrings(lines), n)
+	}
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("\ntwo\nthree\n")
+	f.Close()
+	lines, n, _, err := ReadFrom(path, next, 64<<10)
+	if err != nil || len(lines) != 0 || n != next+int64(len(big))+1 {
+		t.Fatalf("long line not skipped: %q next %d err %v", toStrings(lines), n, err)
+	}
+	lines, _, _, err = ReadFrom(path, n, 64<<10)
+	if err != nil || strings.Join(toStrings(lines), ",") != "two,three" {
+		t.Fatalf("after the long line = %q err %v", toStrings(lines), err)
+	}
+}
