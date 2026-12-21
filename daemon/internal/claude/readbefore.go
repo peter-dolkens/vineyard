@@ -86,6 +86,23 @@ func newlineAt(f *os.File, off int64) bool {
 	return err == nil && b[0] == '\n'
 }
 
+// lineEnd returns the offset just past the first newline at or after pos, scanning forward in chunks
+// up to size; 0 when there is none yet (the line is still being written).
+func lineEnd(f *os.File, pos, size int64) int64 {
+	chunk := make([]byte, 64<<10)
+	for pos < size {
+		b := chunk[:min(int64(len(chunk)), size-pos)]
+		if _, err := f.ReadAt(b, pos); err != nil && err != io.EOF {
+			return 0
+		}
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			return pos + int64(i) + 1
+		}
+		pos += int64(len(b))
+	}
+	return 0
+}
+
 // lineStart finds the start of the line holding byte offset pos, scanning back in chunks.
 func lineStart(f *os.File, pos int64) int64 {
 	chunk := make([]byte, 64<<10)

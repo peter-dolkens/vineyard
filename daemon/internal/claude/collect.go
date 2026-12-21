@@ -377,7 +377,9 @@ func TailLines(path string, n int, maxBytes int64) ([][]byte, error) {
 }
 
 // ReadFrom returns every complete line starting at byte offset `from`, plus the offset just past the
-// last complete line. It reads at most maxBytes; if more is pending the caller loops.
+// last complete line. It reads at most maxBytes; if more is pending the caller loops. A complete line
+// longer than maxBytes is skipped (as ReadBefore does): next moves past it with no lines, so a reader
+// stepping forward is never stuck behind it.
 func ReadFrom(path string, from int64, maxBytes int64) (lines [][]byte, next int64, size int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -402,6 +404,12 @@ func ReadFrom(path string, from int64, maxBytes int64) (lines [][]byte, next int
 	}
 	last := bytes.LastIndexByte(buf, '\n')
 	if last < 0 {
+		if end < size {
+			// The window is full and holds no line end: one line longer than maxBytes. Skip it.
+			if e := lineEnd(f, end, size); e > 0 {
+				return nil, e, size, nil
+			}
+		}
 		return nil, from, size, nil // no complete line yet
 	}
 	next = from + int64(last) + 1
