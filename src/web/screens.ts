@@ -4,6 +4,7 @@
  * the store while it is on top; the rows it lists are patched in place (ui.ts).
  */
 
+import { reopenHeadline } from '../core/reopen.ts';
 import type { Agent, Snapshot, Usage } from '../core/model.ts';
 import { isBusy, needsAttention } from '../core/model.ts';
 import { STATE_LABEL, agentLabel, basename, planLabel, describeVia, duration, relativeTime, shortModel, subagentLabel, tildify, tokens } from '../core/format.ts';
@@ -440,6 +441,27 @@ export class MachineScreen extends Screen {
         };
       }),
     });
+
+    const offer = m.online ? snap.reopen : undefined;
+    if (offer) {
+      sections.unshift({
+        key: 'reopen',
+        header: 'Reopen sessions',
+        footer: `${reopenHeadline(offer, m.name)} Tap one to resume only that one.`,
+        rows: [
+          ...offer.sessions.map((s): Row => ({
+            key: s.sessionId,
+            icon: 'history',
+            tint: s.interrupted ? 'var(--orange)' : 'var(--gray)',
+            title: s.title || s.sessionId.slice(0, 8),
+            sub: `${basename(s.cwd)}${s.interrupted ? ' · cut off mid-task' : ''}`,
+            onTap: () => flows.run(flows.resumePast(m, { sessionId: s.sessionId, cwd: s.cwd, title: s.title } as SessionSummary)),
+          })),
+          { key: 'reopen-all', title: 'Resume all…', action: true, onTap: () => flows.run(flows.reopenAll(m)) },
+          { key: 'reopen-none', title: 'Dismiss', action: true, onTap: () => flows.run(flows.reopen(m, [])) },
+        ],
+      });
+    }
 
     const acct = machineAccount(snap);
     const u = usageBlock(snap.usage, acct);

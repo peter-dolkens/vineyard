@@ -325,6 +325,8 @@ export class ChatHost {
     if (m.model !== undefined) args.model = m.model;
     if (m.effort !== undefined) args.effort = m.effort;
     if (m.permissionMode !== undefined) args.permissionMode = m.permissionMode;
+    // The daemon remembers it for new sessions, whichever viewer starts them.
+    if (!m.transient) args.remember = true;
     try {
       const res = await this.deps.api.request<{ defaults?: SettingsDefaults }>('configure', machine.id, args, 30_000);
       const what = m.model !== undefined ? `Model set to ${m.model || 'the default'}` : m.effort !== undefined ? `Effort set to ${m.effort || 'the default'}` : `Permission mode set to ${m.permissionMode}`;

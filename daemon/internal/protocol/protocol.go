@@ -457,6 +457,8 @@ type ConfigureArgs struct {
 	Model          *string `json:"model,omitempty"`
 	Effort         *string `json:"effort,omitempty"`
 	PermissionMode *string `json:"permissionMode,omitempty"`
+	// Remember makes it the choice new sessions in this workspace, and on this machine, start with.
+	Remember bool `json:"remember,omitempty"`
 }
 
 // SessionsArgs lists past transcripts on the target machine (Cwd narrows to one workspace).

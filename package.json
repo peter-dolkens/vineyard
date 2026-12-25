@@ -246,6 +246,11 @@
         "category": "Vineyard"
       },
       {
+        "command": "vineyard.reopenSessions",
+        "title": "Reopen Sessions That Ended With the Daemon…",
+        "category": "Vineyard"
+      },
+      {
         "command": "vineyard.resumeFromHistory",
         "title": "Resume a Past Session…",
         "category": "Vineyard",
@@ -667,7 +672,7 @@
             "bypassPermissions"
           ],
           "default": "",
-          "markdownDescription": "Permission mode for a new agent in a workspace where none was chosen yet. A mode picked in an agent's chat is remembered for that workspace and wins over this (plan and bypass are not remembered). Left at *Claude Code's setting*, Vineyard passes no mode and Claude Code uses `permissions.defaultMode` from its settings files."
+          "markdownDescription": "Permission mode for a new agent on a machine where none was chosen yet. A mode picked in an agent's chat is remembered by that machine, for the workspace and then for the machine as a whole, and wins over this (plan and bypass are not remembered). Left at *Claude Code's setting*, Vineyard passes no mode and Claude Code uses `permissions.defaultMode` from its settings files."
         },
         "vineyard.spawn.allowBypassPermissions": {
           "type": "boolean",

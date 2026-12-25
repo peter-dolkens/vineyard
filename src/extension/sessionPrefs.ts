@@ -1,4 +1,8 @@
 /**
+ * The daemon on each machine remembers these choices for every viewer (choices.go); this store is the
+ * one viewers kept before that. It still serves daemons too old to remember, and what it holds is
+ * offered to newer ones for workspaces they have no choice for yet.
+ *
  * Remembers the model, reasoning effort and permission mode last chosen for each workspace, so a new
  * session there starts the way the previous one was left rather than on Claude Code's defaults. Keyed
  * by machine and workspace path: the same repo checked out on two machines is two workspaces.
@@ -105,4 +109,22 @@ export class SessionPrefStore {
 
 function keyOf(machineId: string, cwd: string): string {
   return `${machineId}::${cwd}`;
+}
+
+/**
+ * What a spawn request says about the model, effort and mode of a new session. The setting's mode goes
+ * separately so the daemon can put its own memory of the machine before it; a daemon that does not
+ * know useChoices gets the setting as the mode, as before.
+ */
+export function spawnChoices(prefs: SessionPrefs, defaultMode: string, daemonVersion?: string): Record<string, unknown> {
+  if (daemonVersion && remembersChoices(daemonVersion)) return { ...prefs, useChoices: true, defaultMode: defaultMode || undefined };
+  return { ...prefs, permissionMode: prefs.permissionMode || defaultMode || undefined };
+}
+
+/** Daemons from 0.3.42 on keep the choices themselves. */
+function remembersChoices(version: string): boolean {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const [major, minor, patch] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  return major !== 0 || minor > 3 || (minor === 3 && patch >= 42);
 }
