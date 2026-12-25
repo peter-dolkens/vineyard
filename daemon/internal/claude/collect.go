@@ -321,23 +321,37 @@ func (c *Collector) collectProjects(r *Report) {
 	sort.Slice(r.Projects, func(i, j int) bool { return r.Projects[i].Mtime > r.Projects[j].Mtime })
 }
 
-// findCwd scans the head of a transcript for its working directory.
+// findCwd reads a transcript from the start until it names its working directory. That is usually in
+// the first few KB, but a first prompt with a pasted image is one line of hundreds of KB with its cwd
+// after the image, so the read grows until it is found, up to findCwdMaxRead.
 func findCwd(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	buf := make([]byte, 256*1024)
-	n, _ := io.ReadFull(f, buf)
-	if m := cwdRe.FindSubmatch(buf[:n]); m != nil {
-		var s string
-		if json.Unmarshal(append(append([]byte{'"'}, m[1]...), '"'), &s) == nil {
-			return s
+	var buf []byte
+	for size := findCwdFirstRead; size <= findCwdMaxRead; size *= 4 {
+		have := len(buf)
+		buf = append(buf, make([]byte, size-have)...)
+		n, err := io.ReadFull(f, buf[have:])
+		if m := cwdRe.FindSubmatch(buf[:have+n]); m != nil {
+			var s string
+			if json.Unmarshal(append(append([]byte{'"'}, m[1]...), '"'), &s) == nil {
+				return s
+			}
+		}
+		if err != nil {
+			return "" // the whole file has been read
 		}
 	}
 	return ""
 }
+
+const (
+	findCwdFirstRead = 256 << 10
+	findCwdMaxRead   = 16 << 20
+)
 
 // TailLines returns the last n complete lines of a file, reading at most maxBytes from its end.
 func TailLines(path string, n int, maxBytes int64) ([][]byte, error) {
