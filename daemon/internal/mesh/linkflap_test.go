@@ -235,3 +235,43 @@ func TestLinkClearsStaleUnreachable(t *testing.T) {
 		}
 	}
 }
+
+// The relayed link can drop while probeDirect is still dialling (this machine's Wi-Fi reconnecting,
+// 0.3.39). The probe must carry on to the direct link, not crash the daemon and its sessions.
+func TestProbeDirectSurvivesRelayDroppingMidDial(t *testing.T) {
+	n := newTestNode(t, "zebra")
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", memberServerTLS(t, n, "apple"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			got <- err
+			return
+		}
+		defer c.Close()
+		_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		_, err = c.Read(make([]byte, 1))
+		got <- err // nil: the probe went on to say hello
+	}()
+
+	ours, theirs := net.Pipe()
+	drain(theirs)
+	relayed := &link{conn: NewConn(ours), outbound: true, peerID: "apple", role: "peer", via: "relay:forge"}
+	n.register(relayed, protocol.Hello{T: "hello", Role: "peer", MachineID: "apple", Protocol: protocol.Version})
+	n.mu.Lock()
+	p := n.peers["apple"]
+	p.addrs = []string{ln.Addr().String()}
+	n.mu.Unlock()
+	n.dialFilter = func(addrs []string) []string { // runs once the probe has let go of the lock
+		n.unregister(relayed)
+		return addrs
+	}
+	n.probeDirect(p)
+	if err := <-got; err != nil {
+		t.Fatalf("no hello on the direct link: %v", err)
+	}
+}

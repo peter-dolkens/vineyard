@@ -1088,6 +1088,7 @@ func (n *Node) probeDirect(p *peerState) {
 		return
 	}
 	p.probing = true
+	via := p.link.via // the link may be gone by the time the dial returns
 	addrs := append([]string(nil), p.addrs...)
 	n.mu.Unlock()
 	raw, used, err := n.dialDirect(p.id, addrs)
@@ -1110,7 +1111,7 @@ func (n *Node) probeDirect(p *peerState) {
 			n.logf("save config: %v", err)
 		}
 	}
-	n.logf("peer %s: direct address %s answers; leaving %s", p.id, used, p.link.via)
+	n.logf("peer %s: direct address %s answers; leaving %s", p.id, used, via)
 	n.setSSHHint(p.id, "")
 	l := &link{conn: NewConn(raw), outbound: true, peerID: p.id}
 	if err := l.conn.Send(n.hello("peer")); err != nil {
