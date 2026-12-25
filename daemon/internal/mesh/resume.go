@@ -15,7 +15,7 @@ import (
 // web app's Restart) ends them. Just before such a restart the daemon writes the ones running to
 // resume.json; the daemon that starts next resumes each one as a managed child again, the way a
 // takeover does. Only these deliberate restarts write the file: after a crash, a reboot or a
-// `launchctl bootout`, sessions stay ended as before.
+// `launchctl bootout` the user is asked instead (reopen.go).
 
 const resumeFile = "resume.json"
 
@@ -56,23 +56,11 @@ func (n *Node) SaveResume(reason string) {
 	if n.opts.Managed == nil {
 		return
 	}
-	live := n.opts.Managed.Live()
 	path := config.Path(resumeFile)
-	if len(live) == 0 {
+	rec := resumeRecord{At: time.Now().UnixMilli(), Reason: reason, Sessions: n.recordable()}
+	if len(rec.Sessions) == 0 {
 		_ = os.Remove(path)
 		return
-	}
-	states := map[string]model.AgentState{}
-	n.mu.Lock()
-	if e, ok := n.store[n.cfg.MachineID]; ok {
-		for _, a := range e.Snapshot.Agents {
-			states[a.SessionID] = a.State
-		}
-	}
-	n.mu.Unlock()
-	rec := resumeRecord{At: time.Now().UnixMilli(), Reason: reason}
-	for _, s := range live {
-		rec.Sessions = append(rec.Sessions, resumeSession{LiveSession: s, Interrupted: s.Question == nil && (s.MidTurn || interruptedStates[states[s.SessionID]])})
 	}
 	b, err := json.MarshalIndent(rec, "", "  ")
 	if err == nil {
@@ -109,12 +97,12 @@ func (n *Node) resumeAfterRestart() {
 		return
 	}
 	for _, s := range rec.Sessions {
-		n.resumeOne(rec.Reason, s)
+		n.resumeRecorded(rec.Reason, s)
 	}
 	n.kickCollector()
 }
 
-func (n *Node) resumeOne(reason string, s resumeSession) {
+func (n *Node) resumeRecorded(reason string, s resumeSession) {
 	if s.SessionID == "" || s.Cwd == "" || n.opts.Managed.Has(s.SessionID) {
 		return
 	}
@@ -122,12 +110,11 @@ func (n *Node) resumeOne(reason string, s resumeSession) {
 		n.logf("resume: session %s still runs (pid %d); leaving it alone", s.SessionID, s.PID)
 		return
 	}
-	o := managed.SpawnOptions{Cwd: s.Cwd, Resume: s.SessionID, AllowBypassPermissions: s.AllowBypassPermissions,
-		PermissionMode: s.PermissionMode, AllowedTools: s.AllowedTools, Recover: s.Question}
+	prompt := ""
 	if s.Interrupted {
-		o.Prompt = interruptedPrompt(reason)
+		prompt = interruptedPrompt(reason)
 	}
-	if _, err := n.opts.Managed.Spawn(o); err != nil {
+	if err := n.resumeOne(s, prompt); err != nil {
 		n.logf("resume: session %s: %v", s.SessionID, err)
 		return
 	}

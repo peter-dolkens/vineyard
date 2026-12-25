@@ -9,7 +9,8 @@ import { Notifier } from './notify.ts';
 import { TRANSCRIPT_SCHEME, TranscriptProvider, transcriptUri } from './transcript.ts';
 import { Setup } from './setup.ts';
 import { ChatPanels } from './chatPanel.ts';
-import { SessionPrefStore, type SettingsDefaults } from './sessionPrefs.ts';
+import { ReopenPrompt } from './reopen.ts';
+import { SessionPrefStore, spawnChoices, type SettingsDefaults } from './sessionPrefs.ts';
 import { Updater } from './updater.ts';
 import { WebAppSync } from './webApp.ts';
 import { AgentToolsSync } from './agentTools.ts';
@@ -34,11 +35,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const sessionPrefs = new SessionPrefStore(context.globalState);
   const chats = new ChatPanels(context, fleet, log, sessionPrefs);
   const notifier = new Notifier(fleet, (id) => chats.isActive(id));
+  const reopen = new ReopenPrompt(context, fleet);
   const updater = new Updater(context, client, fleet, setup, log);
   const webApp = new WebAppSync(context, fleet, log);
   const agentTools = new AgentToolsSync(context, fleet, log);
 
-  context.subscriptions.push(log, client, fleet, view, statusBar, notifier, chats, updater, webApp, agentTools, vscode.workspace.registerTextDocumentContentProvider(TRANSCRIPT_SCHEME, transcripts));
+  context.subscriptions.push(log, client, fleet, view, statusBar, notifier, reopen, chats, updater, webApp, agentTools, vscode.workspace.registerTextDocumentContentProvider(TRANSCRIPT_SCHEME, transcripts));
 
   const describe = (state: DaemonConnState) => {
     const s = fleet.summary();
@@ -236,20 +238,20 @@ export function activate(context: vscode.ExtensionContext): void {
 
   /**
    * Start (or resume) a managed session with no questions asked: the model, effort and permission mode
-   * last chosen in that workspace; for the mode, vineyard.spawn.defaultPermissionMode when nothing was
-   * chosen; otherwise no flag, so Claude Code's own settings decide. No first prompt. Everything is
+   * last chosen in that workspace, or else on that machine; for the mode,
+   * vineyard.spawn.defaultPermissionMode when nothing was chosen; otherwise no flag, so Claude Code's own settings decide. No first prompt. Everything is
    * adjustable afterwards from the chat. A resumed session keeps its own settings.
    */
   const spawnFlow = async (machine: MachineView, cwd: string, resume?: string) => {
     if (!machine.online) throw new Error(`${machine.name} is offline`);
     const cfg = vscode.workspace.getConfiguration('vineyard');
-    // A resumed session keeps its own model, effort and mode (Claude Code restores them); only new
+    // A resumed session keeps its own model, effort and mode (the daemon sees to the mode); only new
     // ones get the remembered choices. The basis lets the daemon drop a choice whose settings default
     // has changed since it was made.
     let remembered = {};
     if (!resume) {
       const prefs = sessionPrefs.get(machine.id, cwd);
-      remembered = { ...prefs, permissionMode: prefs.permissionMode || cfg.get<string>('spawn.defaultPermissionMode', '') || undefined };
+      remembered = spawnChoices(prefs, cfg.get<string>('spawn.defaultPermissionMode', ''), machine.entry.snapshot.daemonVersion);
     }
     // No --name: a named session is treated by Claude Code as titled by the user, so it never
     // generates the AI title the pane shows after the first prompt. Left unnamed, Claude Code writes
@@ -361,6 +363,15 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   // Resume any past session on a machine from its transcripts on disk, not just live agents.
+  cmd('vineyard.reopenSessions', async (node?: Node) => {
+    const machine = node?.machine ?? fleet.machines().find((m) => m.online && m.entry.snapshot.reopen);
+    if (!machine?.entry.snapshot.reopen) {
+      void vscode.window.showInformationMessage('No sessions are waiting to be reopened.');
+      return;
+    }
+    await reopen.choose(machine);
+  });
+
   cmd('vineyard.resumeFromHistory', async (node?: Node) => {
     const machine = node?.machine ?? (await machineOf(undefined));
     if (!machine) return;

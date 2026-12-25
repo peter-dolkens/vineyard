@@ -403,7 +403,7 @@ is embedded in the binary, built from `src/web` by esbuild into `daemon/internal
 | MCP elicitations | answer in the originating UI | form from the server's schema, or a link to open; Decline / Cancel |
 | Interrupt / stop | no | yes |
 | Run a tool call in the background | no | *Run in background* under a running Bash command or subagent, once Claude Code lists it as a foreground task (`task_started`, `is_backgrounded: false`); Claude Code's `background_tasks` control request, as Ctrl+B in the terminal |
-| Lifetime | independent | child of the daemon; an upgrade, the web app's Restart or `vineyardd restart` resumes it in the new daemon (see below), any other daemon restart ends it |
+| Lifetime | independent | child of the daemon; an upgrade, the web app's Restart or `vineyardd restart` resumes it in the new daemon (see below); after any other daemon stop the next daemon offers to reopen it |
 | Becoming managed | *Take Over Session*: process ended, same session resumed as a daemon child; a pending question is asked again in the chat | — |
 
 **Resuming after a restart.** Just before an upgrade's installer runs, the web app's Restart, or
@@ -419,6 +419,19 @@ session that was mid-turn (working, thinking, running a tool or waiting on a per
 then sent one prompt saying Vineyard restarted it, that what was running has stopped, and to carry on;
 an idle one waits for its next prompt. A crash, a reboot or a service stop from outside writes no
 file, so sessions end as before.
+
+After any other stop (a crash, a reboot, the service being stopped) the user is asked instead. The
+daemon keeps its open managed sessions in `~/.vineyard/open.json`; what the next daemon finds there it
+puts in its snapshot as `reopen`, and VS Code and the web app offer to resume all, some or none of
+them (op `reopen`). The offer stands until answered, for at most 7 days. A session cut off mid-turn is
+told so when it is reopened. Bypass is never restored this way.
+
+A resumed session gets back the permission mode its transcript last records, since Claude Code
+restores the model and effort but not the mode. For new sessions the daemon keeps the model, effort
+and mode last chosen in `~/.vineyard/choices.json`, per workspace and for the machine, so every viewer
+starts them alike: the workspace's choice, then the machine's, then `vineyard.spawn.defaultPermissionMode`.
+A choice gives way once the settings default it was made against changes. Sessions started by agents
+do not use these choices.
 
 ## The settings Vineyard's sessions run with
 

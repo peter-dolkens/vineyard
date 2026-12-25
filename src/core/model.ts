@@ -242,6 +242,21 @@ export interface ManagedInfo {
   compactingSince?: number;
 }
 
+/** Sessions that ended when the machine's daemon stopped unplanned, offered for resuming until answered. */
+export interface ReopenOffer {
+  /** Epoch ms the daemon came back and found them ended. */
+  at: number;
+  sessions: ReopenSession[];
+}
+
+export interface ReopenSession {
+  sessionId: string;
+  cwd: string;
+  title?: string;
+  /** It was mid-turn; resuming tells it to carry on. */
+  interrupted?: boolean;
+}
+
 export interface ContextUsage {
   totalTokens: number;
   maxTokens: number;
@@ -325,6 +340,7 @@ export interface Snapshot {
   /** The member this machine keeps an uplink to because nobody can connect to it. */
   uplink?: string;
   listen?: string;
+  reopen?: ReopenOffer;
   hasClaude: boolean;
   /** Newest account-limit report from any managed session on the machine; limits are per account. */
   usage?: Usage;

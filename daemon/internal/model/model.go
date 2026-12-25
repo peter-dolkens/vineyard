@@ -307,6 +307,20 @@ type HostInfo struct {
 	MACs []string `json:"macs,omitempty"`
 }
 
+// ReopenOffer lists the managed sessions that were open when the daemon stopped without a planned
+// restart, for the user to resume. At is when the daemon came back and found them ended (epoch ms).
+type ReopenOffer struct {
+	At       int64           `json:"at"`
+	Sessions []ReopenSession `json:"sessions"`
+}
+
+type ReopenSession struct {
+	SessionID   string `json:"sessionId"`
+	Cwd         string `json:"cwd"`
+	Title       string `json:"title,omitempty"`
+	Interrupted bool   `json:"interrupted,omitempty"` // it was mid-turn; resuming tells it to carry on
+}
+
 // Snapshot is one machine's complete self-report. It is idempotent: a newer At always supersedes.
 type Snapshot struct {
 	MachineID     string      `json:"machineId"`
@@ -330,6 +344,8 @@ type Snapshot struct {
 	// AgentTools is which Vineyard tools this machine gives the sessions it starts, and when that was
 	// chosen, sent even when none are on so a viewer can tell this daemon from an older one.
 	AgentTools *AgentToolsStatus `json:"agentTools,omitempty"`
+	// Reopen offers the sessions that ended when this machine's daemon last stopped, until answered.
+	Reopen *ReopenOffer `json:"reopen,omitempty"`
 	// Warnings are conditions on this machine its owner should fix, in plain sentences (for example a
 	// systemd user service without linger, which stops when the last login session ends).
 	Warnings []string `json:"warnings,omitempty"`

@@ -6,7 +6,8 @@
 import type { Agent } from '../core/model.ts';
 import { agentLabel, basename, tildify } from '../core/format.ts';
 import { ACCOUNT_TYPES, accountDetail, accountExpired, accountTitle, type AccountsReply, type ClaudeAccount } from '../core/accounts.ts';
-import type { SettingsDefaults } from '../extension/sessionPrefs.ts';
+import { spawnChoices, type SettingsDefaults } from '../extension/sessionPrefs.ts';
+import { reopenHeadline } from '../core/reopen.ts';
 import type { Api, ServerInfo } from './api.ts';
 import type { FleetStore, MachineView } from './store.ts';
 import { R } from './routes.ts';
@@ -121,7 +122,7 @@ export class Flows {
     if (!resume) {
       // The basis rides along so the daemon can drop a choice whose settings default has changed.
       const prefs = sessionPrefs.get(m.id, cwd);
-      remembered = { ...prefs, permissionMode: prefs.permissionMode || settings().defaultPermissionMode || undefined };
+      remembered = spawnChoices(prefs, settings().defaultPermissionMode, m.entry.snapshot.daemonVersion);
     }
     toast(resume ? 'Resuming the session…' : `Starting an agent in ${basename(cwd)}…`);
     const res = await this.api.request<{ sessionId: string; defaults?: SettingsDefaults; stale?: string[] | null }>('spawn', m.id, { cwd, ...remembered, resume, ...allowBypass() }, 30_000);
@@ -147,6 +148,21 @@ export class Flows {
           ),
       },
     ]);
+  }
+
+  /** Answer a machine's offer to resume the sessions that ended with its daemon; [] dismisses it. */
+  async reopen(m: MachineView, sessionIds: string[]): Promise<void> {
+    if (!m.online) throw new Error(`${m.name} is offline`);
+    const res = await this.api.request<{ resumed: string[]; failed?: Record<string, string> }>('reopen', m.id, { sessionIds }, 60_000);
+    const failed = Object.values(res.failed ?? {});
+    if (failed.length) throw new Error(`${failed.length} of ${sessionIds.length} sessions could not be resumed: ${failed[0]}`);
+    if (sessionIds.length) toast(`Resumed ${res.resumed.length} session${res.resumed.length === 1 ? '' : 's'} on ${m.name}.`, 'info');
+  }
+
+  async reopenAll(m: MachineView): Promise<void> {
+    const offer = m.entry.snapshot.reopen;
+    if (!offer || !(await confirm(reopenHeadline(offer, m.name), 'Resume all of them? Any that were cut off mid-task carry on.', 'Resume all'))) return;
+    await this.reopen(m, offer.sessions.map((s) => s.sessionId));
   }
 
   /** Resume a past session picked from the history list. */

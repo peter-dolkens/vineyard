@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionPrefStore } from '../src/extension/sessionPrefs.ts';
+import { SessionPrefStore, spawnChoices } from '../src/extension/sessionPrefs.ts';
 
 /** In-memory stand-in for vscode.Memento. */
 function memento() {
@@ -67,4 +67,11 @@ test('reconcile forgets stale choices and backfills a missing basis', async () =
   assert.deepEqual(prefs.get('m1', '/a'), { model: 'opus[1m]', effort: 'max', basis: { model: 'claude-fable-5-1[1m]', effort: 'high' } });
   await prefs.reconcile('m1', '/a', ['model', 'effort'], DEFAULTS);
   assert.deepEqual(prefs.get('m1', '/a'), {});
+});
+
+test('a daemon that remembers choices gets the default mode apart from the picks', () => {
+  assert.deepEqual(spawnChoices({ effort: 'medium' }, 'auto', 'v0.3.42'), { effort: 'medium', useChoices: true, defaultMode: 'auto' });
+  assert.deepEqual(spawnChoices({ permissionMode: 'plan' }, 'auto', 'v0.4.0-dev.1'), { permissionMode: 'plan', useChoices: true, defaultMode: 'auto' });
+  assert.deepEqual(spawnChoices({ effort: 'medium' }, 'auto', 'v0.3.41'), { effort: 'medium', permissionMode: 'auto' });
+  assert.deepEqual(spawnChoices({}, 'auto'), { permissionMode: 'auto' });
 });

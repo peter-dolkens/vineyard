@@ -208,6 +208,13 @@ type Node struct {
 	sweeper *retention.Sweeper
 
 	wake chan struct{}
+
+	choices choiceStore // last model, effort and mode chosen here (choices.go)
+	// The open sessions and the offer to reopen the previous daemon's (reopen.go). offered is under
+	// mu; openSaved belongs to runSessions.
+	openWake  chan struct{}
+	openSaved []byte
+	offered   []openSession
 }
 
 func New(opts Options) (*Node, error) {
@@ -233,6 +240,7 @@ func New(opts Options) (*Node, error) {
 		invites:   map[string]invite{},
 		callbacks: map[string]chan legConn{},
 		wake:      make(chan struct{}, 1),
+		openWake:  make(chan struct{}, 1),
 	}
 	n.sweeper = &retention.Sweeper{Policy: n.retentionPolicy, Live: n.sessionLive, Logf: n.logf}
 	n.setTLSLocked(srv, cli)
@@ -276,7 +284,7 @@ func (n *Node) Run(ctx context.Context) error {
 	go n.sweeper.Run(true)
 	go n.collectorLoop(ctx)
 	go n.maintenanceLoop(ctx)
-	go n.resumeAfterRestart()
+	go n.runSessions(ctx)
 
 	<-ctx.Done()
 	_ = tlsLn.Close()
@@ -1428,7 +1436,10 @@ func (n *Node) pingAndReap() {
 // ---- collector -----------------------------------------------------------------------------------
 
 // Kick asks the collector to re-read state now (used when managed sessions change).
-func (n *Node) Kick() { n.kickCollector() }
+func (n *Node) Kick() {
+	n.noteOpenChanged()
+	n.kickCollector()
+}
 
 func (n *Node) kickCollector() {
 	select {
@@ -1496,6 +1507,7 @@ func (n *Node) collectSelf(force bool) {
 		st.At = webAt
 		snap.WebApp = &st
 	}
+	snap.Reopen = n.reopenOffer(snap.Agents)
 	canon := canonical(snap)
 
 	n.mu.Lock()
@@ -1925,6 +1937,15 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 		// says which, so the extension can forget them.
 		defaults := claude.SettingsDefaults(n.opts.ClaudeDir, o.Cwd)
 		stale := dropStaleChoices(&o, b.Basis, defaults)
+		var mem spawnMemory
+		if err := json.Unmarshal(r.Args, &mem); err != nil {
+			return nil, err
+		}
+		if o.Resume != "" {
+			n.restoreMode(&o)
+		} else if mem.UseChoices && oa.Origin == nil {
+			n.choices.apply(&o, mem.DefaultMode, defaults, claude.SettingsDefaults(n.opts.ClaudeDir, ""))
+		}
 		sid, err := n.opts.Managed.Spawn(o)
 		if err != nil {
 			return nil, err
@@ -2031,6 +2052,9 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			if err := n.opts.Managed.SetPermissionMode(a.SessionID, *a.PermissionMode); err != nil {
 				return nil, err
 			}
+		}
+		if a.Remember {
+			n.rememberChoice(n.opts.Managed.Cwd(a.SessionID), a.Model, a.Effort, a.PermissionMode)
 		}
 		n.kickCollector()
 		// The settings defaults the choice was made against: the extension keeps them with the
@@ -2185,10 +2209,17 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"sessions": list})
+	case "reopen":
+		// Answer the offer to resume the sessions that ended with the previous daemon (reopen.go).
+		var a reopenArgs
+		if err := json.Unmarshal(r.Args, &a); err != nil {
+			return nil, err
+		}
+		return n.handleReopen(a)
 	case "takeover":
 		// Bring an observed session under this daemon: end its process, wait for it to be gone
-		// (two writers on one transcript interleave), then resume it as a managed child with no
-		// model/effort/mode overrides, so Claude Code restores the session's own. A question it was
+		// (two writers on one transcript interleave), then resume it as a managed child in the mode it
+		// was in; Claude Code restores the session's own model and effort. A question it was
 		// blocked on travels along and is asked again from the chat. allowBypassPermissions is the
 		// caller's setting, as on spawn.
 		if n.opts.Managed == nil {
@@ -2240,6 +2271,7 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			}
 			n.logf("takeover: ended session %s (pid %d)", a.SessionID, target.PID)
 		}
+		n.restoreMode(&o) // read once the old process can no longer change it
 		sid, err := n.opts.Managed.Spawn(o)
 		if err != nil {
 			return nil, err
