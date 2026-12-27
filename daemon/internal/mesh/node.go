@@ -682,7 +682,7 @@ func (n *Node) caps() []string {
 	if n.legacyWire {
 		return nil
 	}
-	return []string{snapsync.Cap}
+	return []string{snapsync.Cap, CapCompress}
 }
 
 // identityGossip is what every hello passes on about identities: revoked keys and vouches.
@@ -889,6 +889,9 @@ func (n *Node) serveFirst(l *link, first []byte) {
 	l.role = h.Role
 	l.name = h.Name
 	l.lastSeen = time.Now()
+	if h.HasCap(CapCompress) && !n.legacyWire {
+		l.conn.StartCompression() // our hello has been sent: everything after it is framed
+	}
 	n.mu.Lock()
 	l.deltas = h.HasCap(snapsync.Cap) && !n.legacyWire
 	l.sent = map[string]sentMark{}

@@ -380,7 +380,7 @@ func hasDetail(s model.Snapshot, detail string) bool {
 
 // Three real daemons over loopback and a viewer: frog changes, falcon (new) relays it to a viewer
 // that takes streams, hawk (an old daemon) watches frog too. falcon and the viewer get deltas that
-// land on frog's own digest; hawk gets whole snapshots only, as before.
+// land on frog's own digest over a compressed link; hawk gets whole, uncompressed snapshots only.
 func TestRelayChainAndMixedVersions(t *testing.T) {
 	t.Setenv("VINEYARD_DIR", nodeDir(t))
 	if err := config.GenerateFleetCert(); err != nil {
@@ -491,6 +491,23 @@ func TestRelayChainAndMixedVersions(t *testing.T) {
 			want := frogDigest()
 			return want != "" && streamDigest(falcon, "frog") == want && streamDigest(hawk, "frog") == want && viewerDigest() == want
 		})
+	}
+
+	// Compression: on between the new daemons, never towards the old one, in either direction.
+	compressed := func(n *Node, peer string) bool {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		p := n.peers[peer]
+		if p == nil || p.link == nil {
+			t.Fatalf("%s has no link to %s", n.cfg.MachineID, peer)
+		}
+		return p.link.conn.zStarted.Load()
+	}
+	if !compressed(falcon, "frog") || !compressed(frog, "falcon") {
+		t.Fatal("falcon and frog should compress their link")
+	}
+	if compressed(hawk, "frog") || compressed(frog, "hawk") {
+		t.Fatal("the old daemon's link must stay uncompressed")
 	}
 
 	falcon.mu.Lock()
