@@ -30,6 +30,7 @@ import (
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 	"github.com/peter-dolkens/vineyard/daemon/internal/retention"
 	"github.com/peter-dolkens/vineyard/daemon/internal/service"
+	"github.com/peter-dolkens/vineyard/daemon/internal/snapsync"
 )
 
 // Timing knobs. The design goal is silence when nobody is looking: an idle daemon holds no
@@ -99,6 +100,10 @@ type link struct {
 	onRegister func() // called once register has accepted the link (uplink.go waits on it)
 	// ident is who the far end is, from its certificate chain (identity.go), once admitted.
 	ident identity
+	// deltas: the far end's hello listed snapsync.Cap, so it gets snapshot streams (snapshots.go);
+	// sent is, per source machine, the state we last sent it. Both under Node.mu.
+	deltas bool
+	sent   map[string]sentMark
 }
 
 type peerState struct {
@@ -174,11 +179,21 @@ type Node struct {
 	tlsClient  *tls.Config
 	tlsGrace   bool // the configurations above include the previous key
 
-	mu          sync.Mutex
-	peers       map[string]*peerState
-	links       map[*link]struct{}
-	viewers     map[*link]struct{}
-	store       map[string]model.FleetEntry
+	mu      sync.Mutex
+	peers   map[string]*peerState
+	links   map[*link]struct{}
+	viewers map[*link]struct{}
+	store   map[string]model.FleetEntry
+	// streams holds the verified state behind each store entry (snapshots.go); awaiting the sources
+	// we have asked for a full snapshot, and when. sourceLocks serialises work per source.
+	streams     map[string]*snapsync.State
+	awaiting    map[string]time.Time
+	resyncs     int
+	sourceLocks sync.Map
+	// rx counts the snapshot messages received, and their bytes, by type.
+	rx map[string][2]int64
+	// epoch names this run of the daemon in our snapshots (model.Snapshot.Epoch).
+	epoch       string
 	selfCanon   []byte
 	seq         uint64
 	wantFleet   bool
@@ -195,6 +210,9 @@ type Node struct {
 	up          uplinkState
 	// dialFilter, when set (tests only), drops addresses this node must not be able to reach.
 	dialFilter func(addrs []string) []string
+	// legacyWire, when set (tests only), makes this node offer no capabilities, like a daemon from
+	// before 0.3.43.
+	legacyWire bool
 	// sshCommand, when set (tests only), builds the command that stands in for ssh (sshroute.go).
 	sshCommand func(args []string) *exec.Cmd
 	// ccUpdate runs `claude update` for viewers (claudeupdate.go).
@@ -236,6 +254,10 @@ func New(opts Options) (*Node, error) {
 		links:     map[*link]struct{}{},
 		viewers:   map[*link]struct{}{},
 		store:     map[string]model.FleetEntry{},
+		streams:   map[string]*snapsync.State{},
+		awaiting:  map[string]time.Time{},
+		rx:        map[string][2]int64{},
+		epoch:     newID(),
 		pending:   map[string]pendingReq{},
 		invites:   map[string]invite{},
 		callbacks: map[string]chan legConn{},
@@ -650,8 +672,16 @@ func (n *Node) hello(role string) protocol.Hello {
 		T: "hello", Role: role, MachineID: n.cfg.MachineID, Name: n.cfg.Name,
 		Version: n.opts.Version, Protocol: protocol.Version, Listen: n.cfg.Advertise, Addrs: n.selfAddrs(), Public: n.publicSelf(),
 		Peers: n.knownPeers(), Uplinks: n.uplinks(), Removed: n.removals(), Added: n.cfg.Added,
-		KeyAt: n.keyAt(), RevokedKeys: revoked, Vouches: vouches, Reissue: reissue,
+		KeyAt: n.keyAt(), RevokedKeys: revoked, Vouches: vouches, Reissue: reissue, Caps: n.caps(),
 	}
+}
+
+// caps are the optional features this daemon offers in its hellos (protocol.Hello.Caps).
+func (n *Node) caps() []string {
+	if n.legacyWire {
+		return nil
+	}
+	return []string{snapsync.Cap}
 }
 
 // identityGossip is what every hello passes on about identities: revoked keys and vouches.
@@ -703,6 +733,7 @@ func (n *Node) applyRemovalLocked(r protocol.Removal) bool {
 		delete(n.peers, r.MachineID)
 	}
 	delete(n.store, r.MachineID)
+	delete(n.streams, r.MachineID)
 	n.markCacheDirty()
 	return true
 }
@@ -857,6 +888,10 @@ func (n *Node) serveFirst(l *link, first []byte) {
 	l.role = h.Role
 	l.name = h.Name
 	l.lastSeen = time.Now()
+	n.mu.Lock()
+	l.deltas = h.HasCap(snapsync.Cap) && !n.legacyWire
+	l.sent = map[string]sentMark{}
+	n.mu.Unlock()
 	if l.role == "viewer" {
 		if h.MachineID == "" {
 			h.MachineID = "viewer"
@@ -1191,15 +1226,11 @@ func (n *Node) applySync(l *link, entries []model.FleetEntry) {
 		}
 		e.Online = false
 		e.Via = "reported:" + l.peerID
-		n.store[id] = e
 		updated = append(updated, e)
-	}
-	if len(updated) > 0 {
-		n.markCacheDirty()
 	}
 	n.mu.Unlock()
 	for _, e := range updated {
-		n.broadcastUpdate(e)
+		n.storeReported(e)
 	}
 }
 
@@ -1211,6 +1242,9 @@ func (n *Node) unregister(l *link) {
 		return
 	}
 	delete(n.links, l)
+	if l.role == "peer" {
+		delete(n.awaiting, l.peerID) // the next link starts with a full snapshot anyway
+	}
 	n.uplinkDroppedLocked(l)
 	if l.theySubscribed {
 		l.theySubscribed = false
@@ -1257,9 +1291,7 @@ func (n *Node) unregister(l *link) {
 	}
 	if peerDropped != "" {
 		n.logf("peer %s disconnected: %v", peerDropped, l.conn.Err())
-		if e, ok := n.entry(peerDropped); ok {
-			n.broadcastUpdate(e)
-		}
+		n.republish(peerDropped)
 		n.broadcastPeerStatus()
 	}
 }
@@ -1508,8 +1540,11 @@ func (n *Node) collectSelf(force bool) {
 		snap.WebApp = &st
 	}
 	snap.Reopen = n.reopenOffer(snap.Agents)
+	snap.Epoch = n.epoch
 	canon := canonical(snap)
 
+	self := n.cfg.MachineID
+	defer n.lockSource(self)()
 	n.mu.Lock()
 	if !force && bytes.Equal(canon, n.selfCanon) {
 		n.mu.Unlock()
@@ -1519,21 +1554,18 @@ func (n *Node) collectSelf(force bool) {
 	n.seq++
 	snap.Seq = n.seq
 	snap.At = time.Now().UnixMilli()
-	entry := model.FleetEntry{Snapshot: snap, Online: true, Via: "self", LastSeen: snap.At, ReceivedAt: snap.At}
-	n.store[n.cfg.MachineID] = entry
-	var subs []*link
-	for l := range n.links {
-		if l.theySubscribed {
-			subs = append(subs, l)
-		}
-	}
 	n.mu.Unlock()
 
-	msg := protocol.SnapshotMsg{T: "snapshot", Snapshot: snap}
-	for _, l := range subs {
-		_ = l.conn.Send(msg)
+	st, err := snapsync.FromSnapshot(snap)
+	if err != nil {
+		n.logf("own snapshot: %v", err) // peers and viewers that take streams get the legacy form
 	}
-	n.broadcastUpdate(entry)
+	entry := model.FleetEntry{Snapshot: snap, Online: true, Via: "self", LastSeen: snap.At, ReceivedAt: snap.At}
+	n.mu.Lock()
+	base := n.streams[self]
+	n.commitLocked(self, entry, st)
+	n.mu.Unlock()
+	n.publish(self, entry, st, base, nil)
 }
 
 func canonical(s model.Snapshot) []byte {
@@ -1548,6 +1580,13 @@ func (n *Node) dispatch(l *link, b []byte) {
 	var env protocol.Envelope
 	if json.Unmarshal(b, &env) != nil {
 		return
+	}
+	switch env.T {
+	case "snapshot", "snapf", "snapd", "resync":
+		n.mu.Lock()
+		c := n.rx[env.T]
+		n.rx[env.T] = [2]int64{c[0] + 1, c[1] + int64(len(b))}
+		n.mu.Unlock()
 	}
 	switch env.T {
 	case "rekey":
@@ -1612,11 +1651,11 @@ func (n *Node) dispatch(l *link, b []byte) {
 			l.theySubscribed = true
 			n.subscribers++
 		}
-		e, have := n.store[n.cfg.MachineID]
 		n.mu.Unlock()
-		if have {
-			_ = l.conn.Send(protocol.SnapshotMsg{T: "snapshot", Snapshot: e.Snapshot})
-		}
+		func() {
+			defer n.lockSource(n.cfg.MachineID)()
+			n.sendFullTo(l, n.cfg.MachineID)
+		}()
 		n.kickCollector()
 	case "unsubscribe":
 		n.mu.Lock()
@@ -1634,24 +1673,28 @@ func (n *Node) dispatch(l *link, b []byte) {
 			n.logf("peer %s sent snapshot for %s; ignored", l.peerID, m.Snapshot.MachineID)
 			return
 		}
-		now := time.Now().UnixMilli()
-		via := "direct"
-		if l.via != "" {
-			via = l.via
-		}
-		entry := model.FleetEntry{Snapshot: m.Snapshot, Online: true, Via: via, LastSeen: now, ReceivedAt: now}
-		n.mu.Lock()
-		n.store[l.peerID] = entry
-		if p := n.peers[l.peerID]; p != nil {
-			p.lastSeen = time.Now()
-			if macs := normaliseMACs(m.Snapshot.Host.MACs); len(macs) > 0 {
-				p.macs = macs
-			}
-		}
-		n.markCacheDirty()
-		n.mu.Unlock()
-		n.broadcastUpdate(entry)
+		n.handleLegacySnapshot(l, m.Snapshot)
 		n.considerPeer(l.peerID, m.Snapshot.DaemonVersion, m.Snapshot.Host.OS, m.Snapshot.Host.Arch)
+	case "snapf":
+		var m protocol.SnapFull
+		if json.Unmarshal(b, &m) != nil || l.role != "peer" {
+			return
+		}
+		n.handleSnapFull(l, m)
+		if e, ok := n.entry(l.peerID); ok {
+			n.considerPeer(l.peerID, e.Snapshot.DaemonVersion, e.Snapshot.Host.OS, e.Snapshot.Host.Arch)
+		}
+	case "snapd":
+		var m protocol.SnapDelta
+		if json.Unmarshal(b, &m) != nil || l.role != "peer" {
+			return
+		}
+		n.handleSnapDelta(l, m)
+	case "resync":
+		var m protocol.Resync
+		if json.Unmarshal(b, &m) == nil {
+			n.handleResync(l, m)
+		}
 	case "req":
 		var r protocol.Request
 		if json.Unmarshal(b, &r) != nil {
@@ -2477,24 +2520,55 @@ func (n *Node) peerStatusLocked() []protocol.PeerStatus {
 	return out
 }
 
+// sendFleet sends a viewer the whole fleet. The fleet message is always in the legacy shape; a viewer
+// that takes streams gets a full snapshot of each machine at its next change, since we forget what
+// we sent it.
 func (n *Node) sendFleet(l *link) {
-	_ = l.conn.Send(n.fleetMessage())
+	n.mu.Lock()
+	l.sent = map[string]sentMark{}
+	n.mu.Unlock()
+	f := n.fleetMessage()
+	if b, err := json.Marshal(f); err == nil {
+		_ = l.conn.SendRaw(b, true)
+	}
 }
 
-func (n *Node) broadcastUpdate(e model.FleetEntry) {
+// storeReported takes a second-hand entry from a peer's sync, if it is still newer than ours and we
+// still have no link to the machine it describes.
+func (n *Node) storeReported(e model.FleetEntry) {
+	id := e.Snapshot.MachineID
+	defer n.lockSource(id)()
 	n.mu.Lock()
-	vs := make([]*link, 0, len(n.viewers))
-	for v := range n.viewers {
-		vs = append(vs, v)
-	}
-	n.mu.Unlock()
-	if len(vs) == 0 {
+	if p := n.peers[id]; p != nil && p.link != nil {
+		n.mu.Unlock()
 		return
 	}
-	msg := protocol.Update{T: "update", Entry: e}
-	for _, v := range vs {
-		_ = v.conn.Send(msg)
+	if cur, ok := n.store[id]; ok && cur.LastSeen >= e.LastSeen {
+		n.mu.Unlock()
+		return
 	}
+	base := n.streams[id]
+	n.mu.Unlock()
+	st, err := snapsync.FromSnapshot(e.Snapshot)
+	if err != nil {
+		n.logf("snapshot of %s: %v", id, err)
+	}
+	n.mu.Lock()
+	n.commitLocked(id, e, st)
+	n.markCacheDirty()
+	n.mu.Unlock()
+	n.publish(id, e, st, base, nil)
+}
+
+// republish sends viewers the stored entry for id again, after its metadata changed.
+func (n *Node) republish(id string) {
+	defer n.lockSource(id)()
+	e, ok := n.entry(id)
+	if !ok {
+		return
+	}
+	st := n.streamFor(id)
+	n.publish(id, e, st, st, nil)
 }
 
 func (n *Node) broadcastPeerStatus() {

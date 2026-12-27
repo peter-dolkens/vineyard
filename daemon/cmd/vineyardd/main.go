@@ -37,6 +37,7 @@ import (
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 	"github.com/peter-dolkens/vineyard/daemon/internal/retention"
 	"github.com/peter-dolkens/vineyard/daemon/internal/service"
+	"github.com/peter-dolkens/vineyard/daemon/internal/snapsync"
 	"github.com/peter-dolkens/vineyard/daemon/internal/web"
 )
 
@@ -231,7 +232,7 @@ func cmdRun() error {
 	authMgr.ClaudeBin = cfg.ClaudeBin
 	// The web app is off unless the fleet's vineyard.webApp setting turned it on (config webApp).
 	webApp := web.NewRunner(web.RunnerOptions{
-		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
+		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web", snapsync.Cap) },
 		Version: Version,
 		Self:    cfg.MachineID,
 		Name:    cfg.Name,
@@ -517,7 +518,9 @@ func shortModel(m string) string {
 	return m
 }
 
-func dialLocalViewer(cfg *config.Config, name string) (*mesh.Conn, error) {
+// dialLocalViewer attaches to the local daemon as a viewer. caps are the protocol features the
+// caller handles (protocol.Hello.Caps); the CLI's one-shot commands take none.
+func dialLocalViewer(cfg *config.Config, name string, caps ...string) (*mesh.Conn, error) {
 	_, cli, err := mesh.FleetTLS()
 	if err != nil {
 		return nil, err
@@ -528,7 +531,7 @@ func dialLocalViewer(cfg *config.Config, name string) (*mesh.Conn, error) {
 		return nil, fmt.Errorf("connect to local daemon: %w (is it running? try `vineyardd install`)", err)
 	}
 	conn := mesh.NewConn(raw)
-	if err := conn.Send(protocol.Hello{T: "hello", Role: "viewer", MachineID: cfg.MachineID + "#" + name, Name: name, Version: Version, Protocol: protocol.Version}); err != nil {
+	if err := conn.Send(protocol.Hello{T: "hello", Role: "viewer", MachineID: cfg.MachineID + "#" + name, Name: name, Version: Version, Protocol: protocol.Version, Caps: caps}); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -722,7 +725,7 @@ func cmdWeb(args []string) error {
 		return err
 	}
 	o := web.RunnerOptions{
-		Dial:        func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web") },
+		Dial:        func() (*mesh.Conn, error) { return dialLocalViewer(cfg, "web", snapsync.Cap) },
 		Version:     Version,
 		Self:        cfg.MachineID,
 		Name:        cfg.Name,
@@ -778,7 +781,7 @@ func cmdMCP(args []string) error {
 		Machine: cfg.MachineID,
 		Session: *session,
 		Version: Version,
-		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, name) },
+		Dial:    func() (*mesh.Conn, error) { return dialLocalViewer(cfg, name, snapsync.Cap) },
 		Enabled: func() []string {
 			c, err := config.Load()
 			if err != nil {

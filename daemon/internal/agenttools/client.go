@@ -11,6 +11,7 @@ import (
 	"github.com/peter-dolkens/vineyard/daemon/internal/mesh"
 	"github.com/peter-dolkens/vineyard/daemon/internal/model"
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
+	"github.com/peter-dolkens/vineyard/daemon/internal/snapsync"
 )
 
 const (
@@ -153,6 +154,7 @@ func waitSettled(settled chan struct{}) {
 }
 
 func (c *Client) pump(conn *mesh.Conn) {
+	streams := &snapsync.Viewer{} // snapshot streams back into whole entries, for this connection
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -174,7 +176,7 @@ func (c *Client) pump(conn *mesh.Conn) {
 		if err != nil {
 			break
 		}
-		c.handle(conn, line)
+		c.handle(conn, streams, line)
 	}
 	conn.Close()
 	c.mu.Lock()
@@ -188,7 +190,7 @@ func (c *Client) pump(conn *mesh.Conn) {
 	c.mu.Unlock()
 }
 
-func (c *Client) handle(conn *mesh.Conn, line []byte) {
+func (c *Client) handle(conn *mesh.Conn, streams *snapsync.Viewer, line []byte) {
 	var env protocol.Envelope
 	if json.Unmarshal(line, &env) != nil {
 		return
@@ -196,6 +198,17 @@ func (c *Client) handle(conn *mesh.Conn, line []byte) {
 	switch env.T {
 	case "ping":
 		_ = conn.Send(protocol.Ping{T: "pong"})
+	case "snapf", "snapd":
+		e, resync := streams.Handle(env.T, line)
+		if resync != nil {
+			_ = conn.Send(resync)
+		}
+		if e != nil && e.Snapshot.MachineID != "" {
+			c.mu.Lock()
+			c.putLocked(*e)
+			c.notifyLocked()
+			c.mu.Unlock()
+		}
 	case "fleet":
 		var f protocol.Fleet
 		if json.Unmarshal(line, &f) != nil {

@@ -125,6 +125,21 @@ type Hello struct {
 	Vouches     []Vouch  `json:"vouches,omitempty"`
 	// Reissue is the newest re-issue still in its grace period, passed on to catch up stragglers.
 	Reissue *Reissue `json:"reissue,omitempty"`
+	// Caps are optional protocol features the sender understands (from 0.3.43): "snapd1" to receive
+	// snapshots as snapf/snapd messages (package snapsync), "z1" for a compressed stream (wire.go).
+	// A daemon uses a feature on a link only when both hellos list it; older daemons send none and
+	// ignore the field, so they keep getting exactly what they always did.
+	Caps []string `json:"caps,omitempty"`
+}
+
+// HasCap reports whether the hello lists capability c.
+func (h Hello) HasCap(c string) bool {
+	for _, x := range h.Caps {
+		if x == c {
+			return true
+		}
+	}
+	return false
 }
 
 // KeySet is a fleet key and, during a rotation grace period, the certificates that bridge it to
@@ -178,6 +193,51 @@ type DialbackResult struct {
 type SnapshotMsg struct {
 	T        string         `json:"t"` // "snapshot"
 	Snapshot model.Snapshot `json:"snapshot"`
+}
+
+// SnapFull ("snapf") is one machine's whole snapshot in the wire shape of package snapsync, sent to
+// links that advertised snapsync.Cap. Src is the machine it describes; Epoch and Seq name the state
+// (Epoch changes every time the source daemon starts, Seq every time its snapshot changes) and Dig is
+// the source's digest of it, which relays pass on unchanged. Meta carries the fleet entry's own
+// fields on viewer links; peers leave it out.
+type SnapFull struct {
+	T     string          `json:"t"`
+	Src   string          `json:"src"`
+	Epoch string          `json:"ep"`
+	Seq   uint64          `json:"seq"`
+	Dig   string          `json:"dig"`
+	State json.RawMessage `json:"state"`
+	Meta  *EntryMeta      `json:"meta,omitempty"`
+}
+
+// SnapDelta ("snapd") takes the receiver from state Base (whose digest is BaseDig) to state Seq
+// (digest Dig) of the same Epoch. Without a Patch it changes only Meta, and Seq equals Base.
+type SnapDelta struct {
+	T       string          `json:"t"`
+	Src     string          `json:"src"`
+	Epoch   string          `json:"ep"`
+	Base    uint64          `json:"base"`
+	BaseDig string          `json:"bdig"`
+	Seq     uint64          `json:"seq"`
+	Dig     string          `json:"dig"`
+	Patch   json.RawMessage `json:"patch,omitempty"`
+	Meta    *EntryMeta      `json:"meta,omitempty"`
+}
+
+// Resync ("resync") asks the far end for a full snapshot of Src: the receiver found its copy wrong
+// or missing (Reason says how) and has thrown it away.
+type Resync struct {
+	T      string `json:"t"`
+	Src    string `json:"src"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// EntryMeta is a FleetEntry without its snapshot.
+type EntryMeta struct {
+	Online     bool   `json:"online"`
+	Via        string `json:"via"`
+	LastSeen   int64  `json:"lastSeen"`
+	ReceivedAt int64  `json:"receivedAt"`
 }
 
 // Sync is sent right after hello: everything the sender knows, so a fresh connection needs no history.

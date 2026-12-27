@@ -323,14 +323,17 @@ type ReopenSession struct {
 
 // Snapshot is one machine's complete self-report. It is idempotent: a newer At always supersedes.
 type Snapshot struct {
-	MachineID     string      `json:"machineId"`
-	Name          string      `json:"name"`
-	Host          HostInfo    `json:"host"`
-	Agents        []Agent     `json:"agents"`
-	Workspaces    []Workspace `json:"workspaces"`
-	At            int64       `json:"at"` // producer clock, epoch ms
-	Seq           uint64      `json:"seq"`
-	DaemonVersion string      `json:"daemonVersion,omitempty"`
+	MachineID  string      `json:"machineId"`
+	Name       string      `json:"name"`
+	Host       HostInfo    `json:"host"`
+	Agents     []Agent     `json:"agents"`
+	Workspaces []Workspace `json:"workspaces"`
+	At         int64       `json:"at"` // producer clock, epoch ms
+	Seq        uint64      `json:"seq"`
+	// Epoch names the run of the daemon that produced Seq (a new one every start), so a receiver can
+	// tell a restarted source from one whose state it holds. Older daemons leave it out.
+	Epoch         string `json:"epoch,omitempty"`
+	DaemonVersion string `json:"daemonVersion,omitempty"`
 	// Uplink names the member this machine keeps an uplink to because nobody can connect to it.
 	Uplink    string `json:"uplink,omitempty"`
 	Listen    string `json:"listen,omitempty"` // advertised host:port
