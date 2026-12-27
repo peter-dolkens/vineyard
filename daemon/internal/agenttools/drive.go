@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -652,8 +654,13 @@ func (s *Server) awaitAgent(args json.RawMessage) (any, error) {
 	}
 }
 
-// putChunk is how much of a file goes in one putfile request (base64 makes it about 700 KB).
-const putChunk = 512 << 10
+// putChunk is how much of a file goes in one putfile request (base64 makes it about 170 KB): small
+// enough to cross a 15 KB/s link well inside the request timeout. putRetries bounds how often one
+// transfer resumes after a failed chunk.
+const (
+	putChunk   = 128 << 10
+	putRetries = 8
+)
 
 func (s *Server) sendFile(args json.RawMessage) (any, error) {
 	var a struct {
@@ -730,16 +737,33 @@ func (s *Server) sendFile(args json.RawMessage) (any, error) {
 	put := protocol.PutFileArgs{ID: newID() + newID(), SessionID: a.SessionID, Name: filepath.Base(a.Path), Size: size, SHA256: sum, Note: a.Message, Origin: s.origin()}
 	buf := make([]byte, putChunk)
 	var res protocol.PutFileResult
+	retries := 0
 	for {
+		if _, err := f.Seek(put.Offset, io.SeekStart); err != nil {
+			return nil, err
+		}
 		k, rerr := io.ReadFull(f, buf)
 		if rerr != nil && rerr != io.ErrUnexpectedEOF && rerr != io.EOF {
 			return nil, rerr
 		}
 		put.Data = base64.StdEncoding.EncodeToString(buf[:k])
+		put.CRC = protocol.ChunkCRC(buf[:k])
 		put.Done = put.Offset+int64(k) >= size
 		raw, err := s.client.Request(id, "putfile", put, 60*time.Second)
+		put.Prefix = ""
 		if err != nil {
-			return nil, fmt.Errorf("send %s to %s: %w", put.Name, name, err)
+			if retries >= putRetries || !retryablePut(err.Error()) {
+				return nil, fmt.Errorf("send %s to %s: %w", put.Name, name, err)
+			}
+			retries++
+			put.Offset = putResumeAt(err.Error(), put.Offset, size)
+			if put.Offset > 0 {
+				// Resuming: the receiver checks that what it holds is the start of this file.
+				if put.Prefix, err = protocol.FilePrefixSHA256(a.Path, put.Offset); err != nil {
+					return nil, err
+				}
+			}
+			continue
 		}
 		if err := json.Unmarshal(raw, &res); err != nil {
 			return nil, err
@@ -760,4 +784,29 @@ func (s *Server) sendFile(args json.RawMessage) (any, error) {
 	out["delivered"] = true
 	out["reply"] = strings.Replace(replyNote(notify, s.o.Session != ""), "Started.", "Sent, and the session was told where it is.", 1)
 	return out, nil
+}
+
+var putOffsetRe = regexp.MustCompile(`expected offset (\d+)`)
+
+// retryablePut reports whether a failed putfile chunk is worth resuming.
+func retryablePut(msg string) bool {
+	for _, s := range []string{"timed out", "damaged", "expected offset", "start again at offset 0"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// putResumeAt is where a transfer continues after a failed chunk at off.
+func putResumeAt(msg string, off, size int64) int64 {
+	if strings.Contains(msg, "start again at offset 0") {
+		return 0
+	}
+	if m := putOffsetRe.FindStringSubmatch(msg); m != nil {
+		if have, err := strconv.ParseInt(m[1], 10, 64); err == nil && have >= 0 && have <= size {
+			return have
+		}
+	}
+	return off
 }

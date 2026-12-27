@@ -340,6 +340,9 @@ type TranscriptArgs struct {
 	// Before, when > 0, asks instead for the Lines complete lines that end before this byte offset
 	// (a previous TranscriptData.Start): older history, for a viewer scrolling back.
 	Before int64 `json:"before,omitempty"`
+	// HashTo, when > 0, asks for no entries but the SHA-256 of every entry before this byte offset
+	// (TranscriptData.SHA256), to check a whole download. Older daemons ignore it.
+	HashTo int64 `json:"hashTo,omitempty"`
 }
 
 type TranscriptData struct {
@@ -355,6 +358,10 @@ type TranscriptData struct {
 	// Truncated is true when the file shrank or was replaced since the caller's offset (re-read), or
 	// since the Before it gave (nothing is returned then: start over with a tail).
 	Truncated bool `json:"truncated,omitempty"`
+	// CRC is the CRC-32C of Entries, each followed by a newline (EntriesCRC); SHA256 answers HashTo
+	// (EntriesSHA256 of the entries before it). Older daemons leave both out.
+	CRC    string `json:"crc,omitempty"`
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // Join is the only message an unauthenticated (no client certificate) connection may send, and only
@@ -441,6 +448,10 @@ type PutFileArgs struct {
 	Done      bool         `json:"done,omitempty"`
 	Note      string       `json:"note,omitempty"` // said to the session with the file's path
 	Origin    *AgentOrigin `json:"origin,omitempty"`
+	// CRC is the CRC-32C of this chunk's decoded data (ChunkCRC). Prefix, on a chunk that resumes an
+	// interrupted transfer, is the SHA-256 of the Offset bytes before it. Both optional (checksum.go).
+	CRC    string `json:"crc,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
 }
 
 // PutFileResult: Received is how many bytes are in so far; on the last chunk Path is where the file
@@ -493,6 +504,9 @@ type UpgradeArgs struct {
 	// Signature is the release signature (package release) for this binary, sent with the final
 	// chunk. Daemons from 0.3.23 refuse a binary without a valid one unless allowUnsignedUpgrades.
 	Signature json.RawMessage `json:"signature,omitempty"`
+	// CRC and Prefix as in PutFileArgs (checksum.go).
+	CRC    string `json:"crc,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
 }
 
 type UpgradeResult struct {

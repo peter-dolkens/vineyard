@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"os"
@@ -265,6 +267,7 @@ func New(opts Options) (*Node, error) {
 		wake:      make(chan struct{}, 1),
 		openWake:  make(chan struct{}, 1),
 	}
+	n.upgrade.logf = n.logf
 	n.sweeper = &retention.Sweeper{Policy: n.retentionPolicy, Live: n.sessionLive, Logf: n.logf}
 	n.setTLSLocked(srv, cli)
 	if config.HasMachine(opts.Dir) {
@@ -2452,6 +2455,13 @@ func (n *Node) readTranscript(a protocol.TranscriptArgs) (json.RawMessage, error
 	if err != nil || strings.HasPrefix(rel, "..") {
 		return nil, errors.New("transcript path must be inside the Claude projects directory")
 	}
+	if a.HashTo > 0 {
+		sum, err := transcriptSHA256(abs, a.HashTo)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(protocol.TranscriptData{Path: abs, Entries: []json.RawMessage{}, Offset: a.HashTo, SHA256: sum})
+	}
 	lines := a.Lines
 	if lines <= 0 {
 		lines = 400
@@ -2489,10 +2499,47 @@ func (n *Node) readTranscript(a protocol.TranscriptArgs) (json.RawMessage, error
 	out := protocol.TranscriptData{Path: abs, Entries: make([]json.RawMessage, 0, len(raw)), Offset: offset, Size: size, Start: start, Truncated: truncated}
 	for _, ln := range raw {
 		if json.Valid(ln) {
-			out.Entries = append(out.Entries, json.RawMessage(ln))
+			out.Entries = append(out.Entries, protocol.NormalizeEntry(ln))
 		}
 	}
+	out.CRC = protocol.EntriesCRC(out.Entries)
 	return json.Marshal(out)
+}
+
+// transcriptSHA256 is the SHA-256 of the transcript's entries before byte offset to, as they travel
+// (protocol.EntriesSHA256): what a viewer that downloaded all of them holds.
+func transcriptSHA256(path string, to int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	r := bufio.NewReaderSize(io.LimitReader(f, to), 1<<20)
+	h := sha256.New()
+	var n int64
+	for {
+		line, err := r.ReadBytes('\n')
+		n += int64(len(line))
+		if len(line) > 0 {
+			if line[len(line)-1] != '\n' {
+				return "", fmt.Errorf("offset %d is not at the end of a line", to)
+			}
+			if ln := line[:len(line)-1]; json.Valid(ln) {
+				h.Write(protocol.NormalizeEntry(ln))
+				h.Write([]byte{'\n'})
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	if n != to {
+		return "", fmt.Errorf("transcript is shorter than %d bytes", to)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ---- viewer fan-out ------------------------------------------------------------------------------
