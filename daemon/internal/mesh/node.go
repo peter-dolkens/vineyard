@@ -1654,7 +1654,12 @@ func (n *Node) dispatch(l *link, b []byte) {
 		n.mu.Unlock()
 		func() {
 			defer n.lockSource(n.cfg.MachineID)()
-			n.sendFullTo(l, n.cfg.MachineID)
+			n.mu.Lock()
+			_, sent := l.sent[n.cfg.MachineID] // a change published since the flag went up already did
+			n.mu.Unlock()
+			if !sent {
+				n.sendFullTo(l, n.cfg.MachineID)
+			}
 		}()
 		n.kickCollector()
 	case "unsubscribe":
