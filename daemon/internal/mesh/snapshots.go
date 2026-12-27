@@ -51,6 +51,12 @@ func (n *Node) lockSource(id string) func() {
 	return mu.Unlock
 }
 
+// builder makes states from id's whole snapshots, reusing the work for what did not change.
+func (n *Node) builder(id string) *snapsync.Builder {
+	v, _ := n.builders.LoadOrStore(id, &snapsync.Builder{})
+	return v.(*snapsync.Builder)
+}
+
 // streamFor returns the state behind the stored entry for id, building it from the snapshot if the
 // entry came from somewhere without one (the cache, a sync). Callers hold lockSource(id).
 func (n *Node) streamFor(id string) *snapsync.State {
@@ -278,7 +284,7 @@ func (n *Node) acceptPeerState(l *link, st, base *snapsync.State, patch json.Raw
 // stream-capable peer before it saw our hello). Its digest is ours to compute.
 func (n *Node) handleLegacySnapshot(l *link, s model.Snapshot) {
 	defer n.lockSource(l.peerID)()
-	st, err := snapsync.FromSnapshot(s)
+	st, err := n.builder(l.peerID).FromSnapshot(s)
 	if err != nil {
 		n.logf("snapshot from %s: %v", l.peerID, err)
 		return

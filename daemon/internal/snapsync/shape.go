@@ -48,7 +48,10 @@ func subagentPath(parent, agentID string) string {
 }
 
 // toWire turns a snapshot tree as model.Snapshot marshals it into the wire shape.
-func toWire(legacy any) (any, error) {
+func toWire(legacy any) (any, error) { return toWireMemo(legacy, nil, nil) }
+
+// toWireMemo is toWire, looking catalogue hashes up in old and recording them in next.
+func toWireMemo(legacy any, old, next hashMemo) (any, error) {
 	root, ok := legacy.(map[string]any)
 	if !ok {
 		return nil, errf("snapshot is not an object")
@@ -75,7 +78,7 @@ func toWire(legacy any) (any, error) {
 					byID[id] = am
 				}
 			}
-			list[i] = wireAgent(am, machine, cat)
+			list[i] = wireAgent(am, machine, cat, old, next)
 		}
 		out["agents"] = list
 	}
@@ -97,7 +100,7 @@ func toWire(legacy any) (any, error) {
 	return out, nil
 }
 
-func wireAgent(a map[string]any, machine string, cat map[string]any) map[string]any {
+func wireAgent(a map[string]any, machine string, cat map[string]any, old, next hashMemo) map[string]any {
 	c := copyMap(a)
 	if sid, ok := a["sessionId"].(string); ok && a["id"] == machine+"::"+sid {
 		delete(c, "id")
@@ -112,7 +115,15 @@ func wireAgent(a map[string]any, machine string, cat map[string]any) map[string]
 				continue
 			}
 			if list, ok := m[f[0]].([]any); ok && len(list) > 0 {
-				h := ContentHash(list)
+				p := listPtr(list)
+				e, known := old[p]
+				if !known || len(e.list) != len(list) {
+					e = hashEntry{list: list, hash: ContentHash(list)}
+				}
+				if next != nil {
+					next[p] = e
+				}
+				h := e.hash
 				cat[h] = list
 				delete(mc, f[0])
 				mc[f[1]] = h
@@ -184,67 +195,6 @@ func wireWorkspace(w map[string]any, machine string, byID map[string]any) map[st
 	delete(c, "agents")
 	c[agentIDsKey] = ids
 	return c
-}
-
-// fromWire expands the wire shape back into the tree model.Snapshot marshals to.
-func fromWire(wire any) (any, error) {
-	root, ok := wire.(map[string]any)
-	if !ok {
-		return nil, errf("snapshot is not an object")
-	}
-	machine, _ := root["machineId"].(string)
-	out := copyMap(root)
-	delete(out, catKey)
-	cat := map[string]any{}
-	if c, ok := root[catKey]; ok {
-		cm, ok := c.(map[string]any)
-		if !ok {
-			return nil, errf("catalogue is not an object")
-		}
-		for h, v := range cm {
-			if ContentHash(v) != h {
-				return nil, errf("catalogue entry %.12s does not match its hash", h)
-			}
-		}
-		cat = cm
-	}
-	byID := map[string]any{}
-	if agents, ok := root["agents"].([]any); ok {
-		list := make([]any, len(agents))
-		for i, a := range agents {
-			am, ok := a.(map[string]any)
-			if !ok {
-				list[i] = a
-				continue
-			}
-			x, err := expandAgent(am, machine, cat)
-			if err != nil {
-				return nil, err
-			}
-			list[i] = x
-			if id, ok := x["id"].(string); ok {
-				byID[id] = x
-			}
-		}
-		out["agents"] = list
-	}
-	if wss, ok := root["workspaces"].([]any); ok {
-		list := make([]any, len(wss))
-		for i, w := range wss {
-			wm, ok := w.(map[string]any)
-			if !ok {
-				list[i] = w
-				continue
-			}
-			x, err := expandWorkspace(wm, machine, byID)
-			if err != nil {
-				return nil, err
-			}
-			list[i] = x
-		}
-		out["workspaces"] = list
-	}
-	return out, nil
 }
 
 func expandAgent(a map[string]any, machine string, cat map[string]any) (map[string]any, error) {

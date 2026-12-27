@@ -241,6 +241,9 @@ func Equal(a, b any) bool {
 		if !ok || len(at) != len(bt) {
 			return false
 		}
+		if mapPtr(at) == mapPtr(bt) {
+			return true // trees are immutable: the same map is the same value
+		}
 		for k, av := range at {
 			bv, ok := bt[k]
 			if !ok || !Equal(av, bv) {

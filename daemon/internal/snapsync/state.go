@@ -1,8 +1,8 @@
 package snapsync
 
 import (
-	"encoding/json"
 	"fmt"
+	"unsafe"
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/model"
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
@@ -19,6 +19,9 @@ type State struct {
 	Digest string
 	Tree   any            // wire shape (shape.go); never modified
 	Snap   model.Snapshot // the same state in the shape the rest of the daemon uses
+	// agents is Snap's agents by their subtree in Tree, so the next state decodes only what changed
+	// (build.go). Empty for states built from a whole snapshot.
+	agents map[unsafe.Pointer]model.Agent
 }
 
 // Error is why a snapshot message could not be used; Reason goes in the resync request and the log.
@@ -29,21 +32,10 @@ func (e *Error) Error() string { return e.Reason }
 func fail(format string, args ...any) *Error { return &Error{Reason: fmt.Sprintf(format, args...)} }
 
 // FromSnapshot builds the state for a snapshot this daemon holds in full: its own, or one from a
-// daemon that sends whole snapshots. The digest is computed here.
+// daemon that sends whole snapshots. The digest is computed here. A Builder does the same faster for
+// a machine's successive snapshots.
 func FromSnapshot(s model.Snapshot) (*State, error) {
-	raw, err := json.Marshal(s)
-	if err != nil {
-		return nil, err
-	}
-	tree, err := Decode(raw)
-	if err != nil {
-		return nil, err
-	}
-	w, err := toWire(tree)
-	if err != nil {
-		return nil, err
-	}
-	return &State{Epoch: s.Epoch, Seq: s.Seq, Digest: Digest(w), Tree: w, Snap: s}, nil
+	return (&Builder{}).FromSnapshot(s)
 }
 
 // FromFull checks a received full snapshot against its header and the source's digest.
@@ -52,29 +44,25 @@ func FromFull(m protocol.SnapFull) (*State, error) {
 	if err != nil {
 		return nil, fail("undecodable snapshot: %v", err)
 	}
-	return fromTree(tree, m.Epoch, m.Seq, m.Dig)
+	return fromTree(tree, m.Epoch, m.Seq, m.Dig, nil)
 }
 
-func fromTree(tree any, epoch string, seq uint64, dig string) (*State, error) {
+func fromTree(tree any, epoch string, seq uint64, dig string, prev *State) (*State, error) {
 	if got := Digest(tree); got != dig {
 		return nil, fail("digest mismatch (state %s, sender said %s)", got, dig)
 	}
-	legacy, err := fromWire(tree)
+	var memo map[unsafe.Pointer]model.Agent
+	if prev != nil {
+		memo = prev.agents
+	}
+	snap, agents, err := snapshotOf(tree, memo)
 	if err != nil {
 		return nil, fail("cannot expand snapshot: %v", err)
-	}
-	raw, err := json.Marshal(legacy)
-	if err != nil {
-		return nil, fail("cannot expand snapshot: %v", err)
-	}
-	var snap model.Snapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, fail("snapshot does not fit the model: %v", err)
 	}
 	if snap.Epoch != epoch || snap.Seq != seq {
 		return nil, fail("header says %s/%d but the state is %s/%d", epoch, seq, snap.Epoch, snap.Seq)
 	}
-	return &State{Epoch: epoch, Seq: seq, Digest: dig, Tree: tree, Snap: snap}, nil
+	return &State{Epoch: epoch, Seq: seq, Digest: dig, Tree: tree, Snap: snap, agents: agents}, nil
 }
 
 // Apply checks that d applies to s, applies it and checks the result against the source's digest.
@@ -113,7 +101,7 @@ func (s *State) Apply(d protocol.SnapDelta) (*State, error) {
 	if err != nil {
 		return nil, fail("delta does not apply: %v", err)
 	}
-	return fromTree(tree, d.Epoch, d.Seq, d.Dig)
+	return fromTree(tree, d.Epoch, d.Seq, d.Dig, s)
 }
 
 // Delta builds the message that takes a receiver from base to s (patch may be nil when only the

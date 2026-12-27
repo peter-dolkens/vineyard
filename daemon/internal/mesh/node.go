@@ -190,6 +190,7 @@ type Node struct {
 	awaiting    map[string]time.Time
 	resyncs     int
 	sourceLocks sync.Map
+	builders    sync.Map // machine id -> *snapsync.Builder, for machines whose whole snapshots we get
 	// rx counts the snapshot messages received, and their bytes, by type.
 	rx map[string][2]int64
 	// epoch names this run of the daemon in our snapshots (model.Snapshot.Epoch).
@@ -1556,7 +1557,7 @@ func (n *Node) collectSelf(force bool) {
 	snap.At = time.Now().UnixMilli()
 	n.mu.Unlock()
 
-	st, err := snapsync.FromSnapshot(snap)
+	st, err := n.builder(self).FromSnapshot(snap)
 	if err != nil {
 		n.logf("own snapshot: %v", err) // peers and viewers that take streams get the legacy form
 	}
