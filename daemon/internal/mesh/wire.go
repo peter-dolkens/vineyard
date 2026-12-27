@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 )
 
 // maxLine bounds a single inbound message; transcripts are chunked well below this.
@@ -33,6 +35,12 @@ const maxLine = 32 << 20
 // message is used; a CRC failure, a bad frame or one that does not inflate drops the connection,
 // and the usual reconnect follows. Messages under minDeflate bytes are stored, as compressing them
 // gains nothing.
+//
+// Control traffic goes before bulk data: on a peer link (SetPriority) requests, responses and pings
+// are always written before any queued snapshot, sync, fleet message or large payload such as a
+// transcript page or a file chunk, so a slow link answers a ping or a request while a big send is
+// queued. A message is never split, so a control message waits at most for the one bulk message
+// being written.
 
 // CapCompress is the hello capability for the framed, compressed stream.
 const CapCompress = "z1"
@@ -42,7 +50,9 @@ const (
 	minDeflate   = 96
 	deflateLevel = 3 // measured on frogmouth-sized snapshots: 4-8% bigger than level 6 at a quarter of the CPU
 	dictSize     = 32 << 10
-	queueSize    = 256
+	// bulkOver is the size above which any message counts as bulk.
+	bulkOver  = 32 << 10
+	queueSize = 256
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
@@ -58,14 +68,16 @@ type outMsg struct {
 // Conn is a newline-delimited JSON connection with a non-blocking send queue. Slow readers are
 // disconnected rather than allowed to back up the whole daemon.
 type Conn struct {
-	raw    net.Conn
-	rd     *bufio.Reader
-	queue  chan outMsg
-	closed chan struct{}
-	once   sync.Once
-	err    error
-	mu     sync.Mutex
+	raw     net.Conn
+	rd      *bufio.Reader
+	control chan outMsg
+	bulk    chan outMsg
+	closed  chan struct{}
+	once    sync.Once
+	err     error
+	mu      sync.Mutex
 
+	priority atomic.Bool // separate bulk from control (peer links)
 	zStarted atomic.Bool // the marker has been queued
 
 	// Writer side, owned by the writer goroutine.
@@ -88,23 +100,28 @@ type ConnStats struct {
 
 func NewConn(raw net.Conn) *Conn {
 	c := &Conn{
-		raw:    raw,
-		rd:     bufio.NewReaderSize(raw, 64<<10),
-		queue:  make(chan outMsg, queueSize),
-		closed: make(chan struct{}),
+		raw:     raw,
+		rd:      bufio.NewReaderSize(raw, 64<<10),
+		control: make(chan outMsg, queueSize),
+		bulk:    make(chan outMsg, queueSize),
+		closed:  make(chan struct{}),
 	}
 	go c.writer()
 	return c
 }
 
-// StartCompression switches what we write to frames, after everything already queued.
+// SetPriority turns on the separate bulk queue (see above). Off, every message goes out in the order
+// it was sent, as viewers expect.
+func (c *Conn) SetPriority(on bool) { c.priority.Store(on) }
+
+// StartCompression switches what we write to frames, after everything already queued as control.
 // Call it only when the far end listed CapCompress; reading frames needs no call: the far end's
 // marker switches the reader.
 func (c *Conn) StartCompression() {
 	if c.zStarted.Swap(true) {
 		return
 	}
-	_ = c.enqueue(outMsg{b: []byte(zMarker + "\n"), marker: true})
+	_ = c.enqueue(outMsg{b: []byte(zMarker + "\n"), marker: true}, false)
 }
 
 // Stats returns the connection's counters.
@@ -116,7 +133,14 @@ func (c *Conn) writer() {
 		select {
 		case <-c.closed:
 			return
-		case m = <-c.queue:
+		case m = <-c.control:
+		default:
+			select {
+			case <-c.closed:
+				return
+			case m = <-c.control:
+			case m = <-c.bulk:
+			}
 		}
 		if err := c.write(m); err != nil {
 			c.closeWith(err)
@@ -182,26 +206,35 @@ func (c *Conn) Send(v any) error {
 	if err != nil {
 		return err
 	}
-	return c.enqueue(outMsg{b: append(b, '\n')})
+	bulk := len(b) > bulkOver
+	switch v.(type) {
+	case protocol.SnapshotMsg, protocol.Sync, protocol.Fleet, protocol.Update, protocol.SnapFull, protocol.SnapDelta:
+		bulk = true
+	}
+	return c.enqueue(outMsg{b: append(b, '\n')}, bulk)
 }
 
 // SendRaw enqueues one message already marshalled (without its newline). b may be shared with other
-// links; it is copied. bulk marks it as bulk data rather than control traffic (unused for now).
+// links; it is copied. bulk marks it as bulk data rather than control traffic.
 func (c *Conn) SendRaw(b []byte, bulk bool) error {
 	line := make([]byte, len(b)+1)
 	copy(line, b)
 	line[len(b)] = '\n'
-	return c.enqueue(outMsg{b: line})
+	return c.enqueue(outMsg{b: line}, bulk || len(b) > bulkOver)
 }
 
-func (c *Conn) enqueue(m outMsg) error {
+func (c *Conn) enqueue(m outMsg, bulk bool) error {
 	select {
 	case <-c.closed:
 		return c.Err()
 	default:
 	}
+	q := c.control
+	if bulk && c.priority.Load() {
+		q = c.bulk
+	}
 	select {
-	case c.queue <- m:
+	case q <- m:
 		return nil
 	default:
 		err := errors.New("send queue full")

@@ -186,3 +186,48 @@ func TestStalledFrameTimesOut(t *testing.T) {
 	}
 	x.Close()
 }
+
+// On a peer link, control messages overtake queued bulk sends.
+func TestControlGoesBeforeBulk(t *testing.T) {
+	x, y := net.Pipe()
+	a := NewConn(x)
+	a.SetPriority(true)
+	far := NewConn(y)
+	defer a.Close()
+	defer far.Close()
+	big := protocol.SnapshotMsg{T: "snapshot", Snapshot: fixture.Snapshot(2)}
+	for i := 0; i < 4; i++ {
+		_ = a.Send(big) // the first blocks in Write until the far end reads; the rest queue
+	}
+	time.Sleep(50 * time.Millisecond)
+	_ = a.Send(protocol.Ping{T: "ping"})
+	time.Sleep(50 * time.Millisecond)
+	var order []string
+	for i := 0; i < 5; i++ {
+		b, err := far.Recv(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, msgType(b))
+	}
+	if order[1] != "ping" {
+		t.Fatalf("order %v: the ping waited behind bulk data", order)
+	}
+}
+
+// Viewer links keep strict order.
+func TestViewerLinksKeepOrder(t *testing.T) {
+	x, y := net.Pipe()
+	a := NewConn(x)
+	far := NewConn(y)
+	defer a.Close()
+	defer far.Close()
+	_ = a.Send(protocol.Fleet{T: "fleet"})
+	_ = a.Send(protocol.PeersUpdate{T: "peerstatus"})
+	for _, want := range []string{"fleet", "peerstatus"} {
+		b, err := far.Recv(time.Second)
+		if err != nil || msgType(b) != want {
+			t.Fatalf("got %s (%v), want %s", b, err, want)
+		}
+	}
+}

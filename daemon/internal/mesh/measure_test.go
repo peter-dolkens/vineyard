@@ -21,6 +21,7 @@ func stream(t testing.TB, changes int, deltas, compress bool) (wire, msg int64, 
 	a, b := pair()
 	defer a.Close()
 	defer b.Close()
+	a.SetPriority(true)
 	if compress {
 		a.StartCompression()
 	}

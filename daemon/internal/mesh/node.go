@@ -889,6 +889,9 @@ func (n *Node) serveFirst(l *link, first []byte) {
 	l.role = h.Role
 	l.name = h.Name
 	l.lastSeen = time.Now()
+	if l.role == "peer" {
+		l.conn.SetPriority(true) // requests and pings go before bulk sends on a busy link
+	}
 	if h.HasCap(CapCompress) && !n.legacyWire {
 		l.conn.StartCompression() // our hello has been sent: everything after it is framed
 	}
