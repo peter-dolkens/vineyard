@@ -12,6 +12,7 @@ import { acceptEditsSuggestions, planText, PLAN_REJECTED } from '../core/plan.ts
 import { isDelegating, shownState, shownStateLabel } from '../core/subagents.ts';
 import { isNarration } from '../core/thinking.ts';
 import { peerPrompt, unwrapCrossSession } from '../core/crossSession.ts';
+import { parseVineyardMessage, replyStatus, vineyardTool, type VineyardMessage } from '../core/vineyardMessage.ts';
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
 const vscode = acquireVsCodeApi();
@@ -493,7 +494,10 @@ function prependOlder(entries: Entry[], more: boolean) {
       if (!row) continue;
       const ds = row.querySelectorAll('details');
       for (const i of idx) {
-        if (i < 0) row.classList.add('expanded');
+        if (i < 0) {
+          row.classList.add('expanded');
+          row.querySelector('.vy-head')?.setAttribute('aria-expanded', 'true');
+        }
         else if (ds[i]) ds[i]!.open = true;
       }
     }
@@ -597,6 +601,20 @@ function shortModel(m?: string): string {
   return fam.charAt(0).toUpperCase() + fam.slice(1) + (ver ? ' ' + ver : '');
 }
 
+/** Vineyard's own tools (daemon/internal/agenttools/tools.go), as a person would name them. */
+const VINEYARD_TOOL_NAME: Record<string, string> = {
+  message_agent: 'Message agent',
+  start_agent: 'Start agent',
+  await_agent: 'Wait for agent',
+  send_file: 'Send file',
+  fetch_transcript: 'Fetch transcript',
+  list_machines: 'List machines',
+  list_workspaces: 'List workspaces',
+  list_sessions: 'List sessions',
+  find_machines: 'Find machines',
+};
+const VINEYARD_TOOL_ICON: Record<string, string> = { message_agent: 'mail', start_agent: 'rocket', await_agent: 'watch', send_file: 'file-symlink-file', fetch_transcript: 'cloud-download' };
+
 function summarizeInput(name: string, input: any): string {
   if (!input || typeof input !== 'object') return '';
   const first = (...k: string[]) => {
@@ -604,6 +622,12 @@ function summarizeInput(name: string, input: any): string {
     return '';
   };
   let s = '';
+  if (vineyardTool(name)) {
+    const where = first('machine');
+    const what = first('message', 'prompt', 'path', 'workspace', 'session_id') || (Array.isArray(input.capabilities) ? input.capabilities.join(', ') : '');
+    s = [where && `→ ${where}`, what].filter(Boolean).join('  ');
+    return s.replace(/[*`]+/g, '').replace(/\s+/g, ' ').slice(0, 160);
+  }
   switch (name) {
     case 'Bash':
       s = first('description', 'command');
@@ -650,7 +674,8 @@ const TOOL_ICON: Record<string, string> = {
   Skill: 'extensions',
 };
 function iconFor(tool: string): HTMLElement {
-  return el('i', `codicon codicon-${TOOL_ICON[tool] ?? 'symbol-method'}`);
+  const vy = vineyardTool(tool);
+  return el('i', `codicon codicon-${vy ? (VINEYARD_TOOL_ICON[vy] ?? 'server-environment') : (TOOL_ICON[tool] ?? 'symbol-method')}`);
 }
 
 /** Every event sits on the railway: a row with a coloured marker in the left margin. */
@@ -737,11 +762,134 @@ function promptImages(srcs: string[]): HTMLElement {
   return row;
 }
 
+/** What the host knows of a session another agent's block names: asked for once, by session id. */
+interface SessionInfo {
+  /** The fleet's id for it, to open its chat; missing when the fleet no longer lists it. */
+  id?: string;
+  title?: string;
+  machine?: string;
+}
+const sessionInfos = new Map<string, SessionInfo>();
+const askedSessions = new Set<string>();
+
+/** Fill every mention of a session with its title, and let it be opened, once the host has answered. */
+function fillSession(mention: HTMLElement) {
+  const info = sessionInfos.get(mention.dataset.session ?? '');
+  if (!info?.id) return;
+  if (info.title) mention.textContent = info.title;
+  const id = info.id;
+  mention.classList.add('link');
+  mention.setAttribute('role', 'link');
+  mention.tabIndex = 0;
+  mention.title = `Open this session${info.machine ? ` on ${info.machine}` : ''}`;
+  const open = (ev: Event) => {
+    ev.stopPropagation(); // not the block's expand toggle
+    ev.preventDefault();
+    vscode.postMessage({ type: 'openSession', id });
+  };
+  mention.onclick = open;
+  mention.onkeydown = (ev) => {
+    if (ev.key === 'Enter') open(ev);
+  };
+}
+
+function sessionMention(session: string): HTMLElement {
+  const m = el('span', 'vy-session', `session ${session.slice(0, 8)}`);
+  m.dataset.session = session;
+  m.title = session;
+  if (sessionInfos.has(session)) fillSession(m);
+  else if (!askedSessions.has(session)) {
+    askedSessions.add(session);
+    vscode.postMessage({ type: 'findSession', session });
+  }
+  return m;
+}
+
+function vyFact(label: string, value: string | HTMLElement): HTMLElement {
+  const row = el('div', 'vy-fact');
+  row.appendChild(el('span', 'vy-label', label));
+  if (typeof value === 'string') row.appendChild(el('span', 'vy-value', value));
+  else row.appendChild(value);
+  return row;
+}
+
+/**
+ * A prompt Vineyard put into the session: another agent's message, a reply, or a restart notice. A
+ * coloured block headed by where it came from, showing the first lines until it is opened.
+ */
+function vineyardBlock(m: VineyardMessage, sticky: HTMLElement): HTMLElement {
+  const reply = m.kind === 'reply' ? replyStatus(m.status) : undefined;
+  const block = el('div', `vy vy-${m.kind}${reply ? ` vy-${reply.tone}` : ''}`);
+  const head = el('div', 'vy-head');
+  head.setAttribute('role', 'button');
+  head.tabIndex = 0;
+  head.appendChild(el('i', `codicon codicon-${m.kind === 'message' ? 'mail' : m.kind === 'reply' ? 'reply' : 'debug-restart'}`));
+  const title = el('span', 'vy-title');
+  if (m.kind === 'notice') title.textContent = m.title;
+  else {
+    title.append(m.kind === 'message' ? 'Message from ' : 'Reply from ', el('b', undefined, m.machine || 'another agent'));
+  }
+  head.appendChild(title);
+  const session = m.kind === 'notice' ? undefined : m.session;
+  if (session) head.appendChild(sessionMention(session));
+  else if (m.kind === 'notice' && m.reason) head.appendChild(el('span', 'vy-session', m.reason));
+  if (reply) head.appendChild(el('span', 'vy-status', reply.label));
+  head.appendChild(el('i', 'codicon codicon-chevron-down vy-chevron'));
+  block.appendChild(head);
+
+  const text = m.body || (m.kind === 'reply' ? (m.detail ?? '') : '');
+  if (text) {
+    const body = el('div', 'vy-body');
+    body.appendChild(md(text, true));
+    block.appendChild(body);
+  }
+  const facts = el('div', 'vy-facts');
+  if (m.kind === 'reply') {
+    if (m.detail && m.body) facts.appendChild(vyFact('Stopped on', m.detail));
+    for (const n of m.notes) facts.appendChild(vyFact('Note', n));
+  }
+  if (m.kind !== 'notice') {
+    facts.appendChild(vyFact('Sent by', `an agent on ${m.machine || 'another machine'}, not you`));
+    if (session) {
+      facts.appendChild(vyFact('Session', sessionMention(session))); // its title in full, which the head may cut
+      facts.appendChild(vyFact('Session id', session));
+    }
+    if (m.kind === 'message' && m.hops > 1) facts.appendChild(vyFact('Passed on', `through ${m.hops} agents`));
+  }
+  if (facts.childElementCount) block.appendChild(facts);
+
+  const toggle = (open = !sticky.classList.contains('expanded')) => {
+    sticky.classList.toggle('expanded', open);
+    head.setAttribute('aria-expanded', String(open));
+  };
+  head.setAttribute('aria-expanded', 'false');
+  head.onclick = () => toggle();
+  head.onkeydown = (ev) => {
+    if (ev.target !== head || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    ev.preventDefault();
+    toggle();
+  };
+  // Closed, the whole block opens it; open, its text can be selected and its links used.
+  block.onclick = (ev) => {
+    if (!head.contains(ev.target as Node) && !sticky.classList.contains('expanded')) toggle(true);
+  };
+  return block;
+}
+
 function startTurn(promptText: string, time: string, cross: boolean, images: string[] = [], note?: string) {
   clearEchoes(promptText);
   const turn = el('section', 'turn');
   const sticky = el('div', 'turn-prompt');
   if (stampKey) sticky.dataset.k = `${stampKey}:${stampSeq++}`;
+  const vineyard = parseVineyardMessage(promptText);
+  if (vineyard) {
+    sticky.classList.add('vineyard', `from-${vineyard.kind === 'reply' ? replyStatus(vineyard.status).tone : vineyard.kind}`);
+    sticky.appendChild(el('span', 'marker'));
+    sticky.appendChild(vineyardBlock(vineyard, sticky));
+    sticky.appendChild(el('div', 'meta', [time, note].filter(Boolean).join(' · ')));
+    openTurn(turn, sticky);
+    return;
+  }
   const bubble = el('div', 'bubble' + (cross ? ' cross' : ''));
   if (promptText) bubble.appendChild(md(promptText, true));
   if (images.length) bubble.appendChild(promptImages(images));
@@ -750,6 +898,10 @@ function startTurn(promptText: string, time: string, cross: boolean, images: str
   sticky.appendChild(bubble);
   sticky.appendChild(el('div', 'meta', [cross && 'via message', time, note].filter(Boolean).join(' · ')));
   sticky.onclick = () => sticky.classList.toggle('expanded');
+  openTurn(turn, sticky);
+}
+
+function openTurn(turn: HTMLElement, sticky: HTMLElement) {
   turn.appendChild(sticky);
   turnsEl.appendChild(turn);
   currentTurn = turn;
@@ -872,10 +1024,11 @@ function renderEntry(e: Entry) {
         if ((name === 'Agent' || name === 'Task') && b.id) {
           stats.subagents.set(b.id, { name: String(b.input?.subagent_type ?? b.input?.name ?? 'agent'), desc: String(b.input?.description ?? '').slice(0, 80), done: false, error: false, at: time });
         }
-        const det = el('details', `tool tool-${name}`);
+        const vyTool = vineyardTool(name);
+        const det = el('details', `tool tool-${name}${vyTool ? ' vy-tool' : ''}`);
         const sum = el('summary');
         sum.appendChild(iconFor(name));
-        sum.appendChild(el('span', 'tool-name', name));
+        sum.appendChild(el('span', 'tool-name', vyTool ? (VINEYARD_TOOL_NAME[vyTool] ?? `Vineyard: ${vyTool.replace(/_/g, ' ')}`) : name));
         const s = summarizeInput(name, b.input);
         if (s) sum.appendChild(el('span', 'tool-summary', s));
         sum.appendChild(el('span', 'tool-status running', ''));
@@ -883,6 +1036,18 @@ function renderEntry(e: Entry) {
         const body = el('div', 'tool-body');
         if (name === 'Bash' && typeof b.input?.command === 'string') {
           body.appendChild(ioBlock('IN', b.input.command, 'in'));
+        } else if (vyTool && typeof (b.input?.message ?? b.input?.prompt) === 'string') {
+          // What this agent sent another: the message as text, then where it went.
+          const { message, prompt, ...rest } = b.input as Record<string, unknown>;
+          const sent = el('div', 'vy-sent');
+          sent.appendChild(md(String(message ?? prompt), true));
+          body.appendChild(sent);
+          const facts = el('div', 'vy-facts');
+          for (const [k, v] of Object.entries(rest)) {
+            const session = k === 'session_id' && typeof v === 'string';
+            facts.appendChild(vyFact(session ? 'Session' : k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()), session ? sessionMention(v) : typeof v === 'string' ? v : JSON.stringify(v)));
+          }
+          body.appendChild(facts);
         } else {
           const pre = el('pre', 'input');
           pre.textContent = JSON.stringify(b.input ?? {}, null, 2);
@@ -1587,6 +1752,13 @@ window.addEventListener('message', (ev) => {
       break;
     case 'older':
       prependOlder(m.entries, !!m.more);
+      break;
+    case 'sessionInfo':
+      if (!m.id) askedSessions.delete(m.session); // the fleet may list it later: the next mention asks again
+      else {
+        sessionInfos.set(m.session, { id: m.id, title: m.title, machine: m.machine });
+        for (const e of document.querySelectorAll<HTMLElement>('.vy-session[data-session]')) if (e.dataset.session === m.session) fillSession(e);
+      }
       break;
     case 'status':
       showBanner(m.text, m.kind);

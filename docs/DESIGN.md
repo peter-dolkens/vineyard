@@ -525,6 +525,11 @@ and every tool is off until a fleet setting turns it on.
     session a `<vineyard-agent-reply>` message (the `send` op to itself), the way a background task
     reports back. Nothing polls and no tool call is held open. Replies are cut at 8 000 characters;
     `fetch_transcript` has the rest.
+  * **Shown as what it is.** The chat (`src/webview/main.ts`, in VS Code and the web app) takes these
+    prompts and the restart notice apart (`src/core/vineyardMessage.ts`) and draws each as a coloured
+    block that opens and closes: who sent it, from which machine and session (by title, and a click
+    opens it), and how it ended. This session's own calls to Vineyard's tools use the same colours.
+    Change the wording in Go and the parser together.
   * **Awaited.** `await_agent {timeout}` blocks until the same thing, for a step that needs the answer
     before going on; a reply it returns is not pushed as well.
   * **Status, not just text.** A reply says `done`, `question` (the target asked an AskUserQuestion),

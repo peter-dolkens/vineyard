@@ -9,7 +9,7 @@ import * as crypto from 'node:crypto';
 import type { Agent, Attachment, Usage } from '../core/model.ts';
 import type { FleetService, MachineView } from './fleet.ts';
 import type { SessionPrefStore, SettingsDefaults } from './sessionPrefs.ts';
-import { agentLabel, basename } from '../core/format.ts';
+import { agentLabel, basename, findSession } from '../core/format.ts';
 import { attachmentMediaType, attachmentProblem } from '../core/attachments.ts';
 import { TranscriptFeed, type FeedMessage } from '../core/transcriptFeed.ts';
 
@@ -28,6 +28,8 @@ type ToWebview =
   | { type: 'agent'; agent: Agent; machine: { id: string; name: string; online: boolean; usage?: Usage } }
   | FeedMessage
   | { type: 'status'; text: string; kind: 'info' | 'error' | 'ok' }
+  /** Answers findSession; without `id` the fleet does not list that session. */
+  | { type: 'sessionInfo'; session: string; id?: string; title?: string; machine?: string }
   | { type: 'sending'; busy: boolean }
   | { type: 'sendFailed' }
   /** The daemon refused a stopTask; the Agent map's row leaves its spinner. */
@@ -64,6 +66,9 @@ type FromWebview =
   | { type: 'action'; id: string }
   /** From the Agent map: open that subagent's transcript in its own chat panel. */
   | { type: 'openSubagent'; agentId: string }
+  /** A block from another agent names its session: say what it is called, and open it (by the fleet's id). */
+  | { type: 'findSession'; session: string }
+  | { type: 'openSession'; id: string }
   /** From the Agent map: stop a running subagent (its agent id) or background command (its task id). */
   | { type: 'stopTask'; taskId: string }
   | { type: 'backgroundTask'; toolUseId: string };
@@ -201,6 +206,17 @@ class ChatPanel {
           const sub = this.agent.subagents?.find((s) => s.agentId === m.agentId);
           if (!sub) throw new Error('That subagent is no longer listed.');
           await vscode.commands.executeCommand('vineyard.showTranscript', { kind: 'subagent', machine: this.machine, agent: this.agent, workspace: { path: this.agent.workspacePath }, sub });
+          break;
+        }
+        case 'findSession': {
+          const found = findSession(this.fleet.machines(), m.session);
+          this.post({ type: 'sessionInfo', session: m.session, id: found?.agent.id, title: found && agentLabel(found.agent), machine: found?.machine.name });
+          break;
+        }
+        case 'openSession': {
+          const found = this.fleet.findAgent(m.id);
+          if (!found) throw new Error('That session is no longer listed.');
+          await vscode.commands.executeCommand('vineyard.showTranscript', { kind: 'agent', machine: found.machine, agent: found.agent, workspace: { path: found.agent.workspacePath } });
           break;
         }
         case 'respond':

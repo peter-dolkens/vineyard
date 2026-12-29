@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { promptPreview } from '../core/vineyardMessage.ts';
 import type { Agent, AgentState, BackgroundTask, Subagent, Workspace } from '../core/model.ts';
 import { STATE_PRIORITY, isBusy, isLongUnseen, needsAttention } from '../core/model.ts';
 import { isDelegating, shownState, shownStateLabel, subagentActive, subagentChildren, subagentDescendants } from '../core/subagents.ts';
@@ -370,7 +371,10 @@ export class FleetTree implements vscode.TreeDataProvider<Node> {
       ['Background tasks', agent.tasks?.length ? `${activeTasks} running · ${agent.tasks.length} total` : undefined],
     ];
     for (const [k, v] of rows) if (v) md.appendMarkdown(`${k}: ${escapeMd(v)}  \n`);
-    if (agent.lastPrompt) md.appendMarkdown(`\n> ${escapeMd(agent.lastPrompt.slice(0, 300))}${agent.lastPrompt.length > 300 ? '…' : ''}\n`);
+    if (agent.lastPrompt) {
+      const prompt = promptPreview(agent.lastPrompt);
+      md.appendMarkdown(`\n> ${escapeMd(prompt.slice(0, 300))}${prompt.length > 300 ? '…' : ''}\n`);
+    }
     if (agent.pendingTools.length) {
       md.appendMarkdown('\nPending tools:  \n');
       for (const t of agent.pendingTools) md.appendMarkdown(`- \`${t.name}\`${t.summary ? ` ${escapeMd(t.summary)}` : ''}  \n`);

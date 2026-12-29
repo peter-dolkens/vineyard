@@ -6,7 +6,7 @@
  */
 
 import type { Agent, Attachment, Usage } from '../core/model.ts';
-import { agentLabel } from '../core/format.ts';
+import { agentLabel, findSession } from '../core/format.ts';
 import { attachmentMediaType, attachmentProblem } from '../core/attachments.ts';
 import { subagentId } from '../core/subagents.ts';
 import { TranscriptFeed } from '../core/transcriptFeed.ts';
@@ -52,6 +52,8 @@ type FromFrame =
   | { type: 'slash'; text: string; confirm?: string }
   | { type: 'action'; id: string }
   | { type: 'openSubagent'; agentId: string }
+  | { type: 'findSession'; session: string }
+  | { type: 'openSession'; id: string }
   | { type: 'stopTask'; taskId: string }
   | { type: 'backgroundTask'; toolUseId: string }
   | { type: 'nav'; to: 'back' };
@@ -242,6 +244,15 @@ export class ChatHost {
           this.deps.navigate(this.deps.subagentRoute(subagentId(agent, sub)));
           break;
         }
+        case 'findSession': {
+          const found = findSession(this.deps.store.allMachines(), m.session);
+          this.post({ type: 'sessionInfo', session: m.session, id: found?.agent.id, title: found && agentLabel(found.agent), machine: found?.machine.name });
+          break;
+        }
+        case 'openSession':
+          if (!this.deps.store.findAgent(m.id)) throw new Error('That session is no longer listed.');
+          this.deps.navigate(this.deps.subagentRoute(m.id));
+          break;
         case 'respond':
           try {
             await this.deps.api.request('respond', machine.id, { sessionId: agent.sessionId, requestId: m.requestId, response: m.response }, 20_000);
