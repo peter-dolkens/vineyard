@@ -217,6 +217,9 @@ func (c *Conn) Send(v any) error {
 // SendRaw enqueues one message already marshalled (without its newline). b may be shared with other
 // links; it is copied. bulk marks it as bulk data rather than control traffic.
 func (c *Conn) SendRaw(b []byte, bulk bool) error {
+	if len(b) >= maxLine {
+		return fmt.Errorf("message of %d bytes is over the %d-byte limit", len(b), maxLine)
+	}
 	line := make([]byte, len(b)+1)
 	copy(line, b)
 	line[len(b)] = '\n'

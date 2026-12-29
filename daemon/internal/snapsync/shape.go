@@ -33,7 +33,7 @@ const (
 var catalogued = [][2]string{{"commands", commandsRef}, {"models", modelsRef}}
 
 func copyMap(m map[string]any) map[string]any {
-	out := make(map[string]any, len(m)+1)
+	out := make(map[string]any, len(m)) // grows by the one key callers add
 	for k, v := range m {
 		out[k] = v
 	}
