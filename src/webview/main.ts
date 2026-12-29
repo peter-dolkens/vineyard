@@ -12,6 +12,7 @@ import { acceptEditsSuggestions, planText, PLAN_REJECTED } from '../core/plan.ts
 import { isDelegating, shownState, shownStateLabel } from '../core/subagents.ts';
 import { isNarration } from '../core/thinking.ts';
 import { peerPrompt, unwrapCrossSession } from '../core/crossSession.ts';
+import { commandLine, parseCommandText, settingCommand, type CommandText } from '../core/localCommand.ts';
 import { parseVineyardMessage, replyStatus, vineyardTool, type VineyardMessage } from '../core/vineyardMessage.ts';
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
@@ -519,6 +520,8 @@ function resetLog() {
   seen.clear();
   toolRows.clear();
   toolNames.clear();
+  lastCommand = undefined;
+  commandCaveat = false;
   turnsEl.innerHTML = '';
   currentTurn = undefined;
   Object.assign(stats, { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, lastCacheRead: 0, lastCacheCreate: 0, lastInput: 0, calls: 0, toolCalls: 0, turns: 0, cacheUsage: undefined, cacheRequestAt: undefined, cacheRespondedAt: undefined, cacheTtlMs: undefined, compactedAt: undefined });
@@ -876,6 +879,67 @@ function vineyardBlock(m: VineyardMessage, sticky: HTMLElement): HTMLElement {
   return block;
 }
 
+/** The last command drawn, whose output comes on the transcript's next line; the caveat before one Claude Code ran itself. */
+let lastCommand: HTMLElement | undefined;
+let commandCaveat = false;
+
+/**
+ * The lines of a slash command. One Claude Code ran itself (/model, /effort) is a note on the rail,
+ * not a prompt: nobody has to answer it. A skill or custom command starts work, so it opens a turn.
+ * Returns whatever the text held beside the command, for the caller to show as the prompt it is.
+ */
+function renderCommand(c: CommandText, time: string): string {
+  if (c.caveat) commandCaveat = true;
+  if (c.name) {
+    const line = commandLine(c);
+    const setting = settingCommand(c.name);
+    if (setting || commandCaveat || c.output !== undefined) {
+      clearEchoes(line);
+      const note = el('div', `cmd${setting ? ' cmd-setting' : ''}`);
+      note.appendChild(el('i', `codicon codicon-${setting?.icon ?? 'terminal'}`));
+      const text = el('span', 'cmd-text');
+      if (setting) {
+        text.append(`${setting.label} changed`);
+        if (c.args) text.append(' to ', el('b', undefined, c.args));
+      } else text.appendChild(el('code', undefined, line));
+      note.appendChild(text);
+      note.appendChild(el('span', 'cmd-time', time));
+      note.title = line;
+      if (setting) {
+        note.dataset.setting = setting.label;
+        note.dataset.args = c.args ?? '';
+      }
+      turnFor().appendChild(rail('command', note, time));
+      lastCommand = note;
+    } else {
+      startTurn(line, time, false);
+      lastCommand = undefined;
+    }
+    commandCaveat = false;
+  }
+  if (c.output && lastCommand) {
+    if (c.failed) {
+      lastCommand.classList.add('failed');
+      const label = lastCommand.dataset.setting;
+      if (label) lastCommand.querySelector('.cmd-text')!.textContent = `${label} not changed`;
+    }
+    // "Set model to `opus (claude-opus-5-6)`" under "Model changed to opus": only what it adds.
+    const set = /^Set (?:model|effort(?: level)?) to `?([^`\n]+?)`?\.?$/i.exec(c.output)?.[1];
+    if (set && lastCommand.dataset.setting) {
+      const text = lastCommand.querySelector('.cmd-text')!;
+      text.replaceChildren(`${lastCommand.dataset.setting} changed to `, el('b', undefined, set));
+    } else {
+      const out = el('div', 'cmd-output');
+      out.appendChild(md(c.output, true));
+      lastCommand.appendChild(out);
+    }
+    lastCommand = undefined;
+  } else if (c.output) {
+    turnFor().appendChild(rail('command', outputBlock(c.output, !!c.failed), time)); // its command is on an older page
+  } else if (c.output === '') lastCommand = undefined; // it printed nothing
+  return c.rest;
+}
+
 function startTurn(promptText: string, time: string, cross: boolean, images: string[] = [], note?: string) {
   clearEchoes(promptText);
   const turn = el('section', 'turn');
@@ -994,8 +1058,18 @@ function renderEntry(e: Entry) {
         const text = String(b.text ?? '');
         if (!text.trim()) break;
         if (type === 'user') {
-          if (e.isMeta === true || side) break;
-          const t = text.trim();
+          if (side) break;
+          if (e.isMeta === true) {
+            if (parseCommandText(text)?.caveat) commandCaveat = true;
+            break;
+          }
+          let t = text.trim();
+          const command = parseCommandText(t);
+          if (command) {
+            t = renderCommand(command, time);
+            if (!t) break;
+          }
+          commandCaveat = false;
           const cross = unwrapCrossSession(t);
           startTurn(cross ? cross.text : t, time, !!cross, images);
           images = [];

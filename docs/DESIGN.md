@@ -530,6 +530,9 @@ and every tool is off until a fleet setting turns it on.
     block that opens and closes: who sent it, from which machine and session (by title, and a click
     opens it), and how it ended. This session's own calls to Vineyard's tools use the same colours.
     Change the wording in Go and the parser together.
+    Slash commands get the same care (`src/core/localCommand.ts`): `/model` and `/effort` become a
+    slim note of what changed, other commands Claude Code ran itself a one-line note with their
+    output, and a skill opens a turn like any prompt.
   * **Awaited.** `await_agent {timeout}` blocks until the same thing, for a step that needs the answer
     before going on; a reply it returns is not pushed as well.
   * **Status, not just text.** A reply says `done`, `question` (the target asked an AskUserQuestion),

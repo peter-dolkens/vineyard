@@ -5,6 +5,8 @@
  * mesh/resume.go, reopenPrompt in mesh/reopen.go); this takes that text apart for people.
  */
 
+import { commandLine, parseCommandText } from './localCommand.ts';
+
 export type VineyardMessage =
   | { kind: 'message'; machine: string; session?: string; hops: number; body: string }
   | { kind: 'reply'; machine: string; session: string; status: string; body: string; detail?: string; notes: string[] }
@@ -84,7 +86,10 @@ export function replyStatus(status: string): { label: string; tone: 'ok' | 'atte
 /** A prompt as one line of plain text for lists and tooltips. */
 export function promptPreview(text: string): string {
   const m = parseVineyardMessage(text);
-  if (!m) return text;
+  if (!m) {
+    const c = parseCommandText(text);
+    return c ? c.rest || commandLine(c) || c.output || text : text;
+  }
   if (m.kind === 'notice') return m.reason ? `${m.title} ${m.reason}` : m.title;
   const from = m.kind === 'message' ? `Message from ${m.machine || 'another agent'}` : `Reply from ${m.machine || 'another agent'}`;
   const rest = m.body || (m.kind === 'reply' ? m.detail || replyStatus(m.status).label : '');

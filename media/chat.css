@@ -237,6 +237,17 @@ details.vy-tool > summary > .codicon { color: var(--vy); }
 .vy-fact .vy-session { white-space: normal; overflow-wrap: anywhere; }
 .vy-tool .vy-facts { display: block; border-top: none; padding: 0 2px; }
 
+/* a slash command Claude Code ran itself: one slim line, a tinted pill when it changed a setting */
+.ev-command > .marker { border-color: var(--vscode-charts-yellow, #cca700); width: 8px; height: 8px; left: -18px; top: 9px; }
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; width: fit-content; max-width: 100%; box-sizing: border-box; padding: 4px 10px; border-radius: 13px; font-size: 12px; border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3)); }
+.cmd-setting { border-color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 45%, transparent); background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 11%, transparent); }
+.cmd > .codicon { color: var(--vscode-charts-yellow, #cca700); font-size: 14px; }
+.cmd.failed { border-color: var(--vscode-errorForeground); background: transparent; }
+.cmd.failed > .codicon { color: var(--vscode-errorForeground); }
+.cmd-text { min-width: 0; overflow-wrap: anywhere; }
+.cmd-time { opacity: 0.5; font-size: 10px; }
+.cmd-output { flex-basis: 100%; opacity: 0.8; max-height: 240px; overflow: auto; }
+
 /* images sent with a prompt: small in the sticky prompt, full width on a click */
 .prompt-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .prompt-images:first-child { margin-top: 0; }
