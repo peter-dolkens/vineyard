@@ -166,6 +166,9 @@ type transcriptMeta struct {
 	Path    string `json:"path"` // on the machine it came from
 	Offset  int64  `json:"offset"`
 	Fetched string `json:"fetched"`
+	// Whole is set when the local copy starts at the beginning of the transcript, so it can be
+	// checked against the machine's checksum.
+	Whole bool `json:"whole,omitempty"`
 }
 
 // locate finds where a session's transcript is on its machine: from the live session if there is
@@ -200,36 +203,73 @@ func (s *Server) locate(machine, session, workspace string) (id, name string, ar
 	return id, name, args, nil
 }
 
+// readTranscript fetches one page and checks it against its checksum (daemons from 0.3.43 send
+// one); a damaged page is fetched once more, and never used.
 func (s *Server) readTranscript(target string, a protocol.TranscriptArgs) (protocol.TranscriptData, error) {
+	var d protocol.TranscriptData
+	for attempt := 0; ; attempt++ {
+		raw, err := s.client.Request(target, "transcript", a, 60*time.Second)
+		if err != nil {
+			return protocol.TranscriptData{}, err
+		}
+		d = protocol.TranscriptData{}
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return d, err
+		}
+		if d.CRC == "" || protocol.EntriesCRC(d.Entries) == d.CRC {
+			return d, nil
+		}
+		s.o.Log.Printf("transcript page from %s failed its checksum (attempt %d)", target, attempt+1)
+		if attempt >= 1 {
+			return protocol.TranscriptData{}, errors.New("a transcript page arrived damaged twice (checksum differs); try again")
+		}
+	}
+}
+
+// checkWhole asks the machine for the SHA-256 of the transcript's entries up to end and compares
+// it with the local copy. ok is true when they match or the daemon is too old to say.
+func (s *Server) checkWhole(target string, a protocol.TranscriptArgs, end int64, localPath string) (bool, error) {
+	if end <= 0 {
+		return true, nil
+	}
+	a.HashTo, a.Offset, a.Before, a.Lines = end, 0, 0, 1
 	raw, err := s.client.Request(target, "transcript", a, 60*time.Second)
 	if err != nil {
-		return protocol.TranscriptData{}, err
+		return false, err
 	}
 	var d protocol.TranscriptData
 	if err := json.Unmarshal(raw, &d); err != nil {
-		return d, err
+		return false, err
 	}
-	return d, nil
+	if d.SHA256 == "" {
+		return true, nil // an older daemon: nothing to compare with
+	}
+	b, err := os.ReadFile(localPath)
+	if err != nil {
+		return false, err
+	}
+	return protocol.PrefixSHA256(b) == d.SHA256, nil
 }
 
 // downloadAll reads a whole transcript, newest page first, paging back until the start.
-func (s *Server) downloadAll(target string, a protocol.TranscriptArgs) ([]json.RawMessage, int64, string, error) {
+// whole reports whether the pages reach back to the start of the file.
+func (s *Server) downloadAll(target string, a protocol.TranscriptArgs) (all []json.RawMessage, end int64, path string, whole bool, err error) {
 	a.Lines, a.Offset, a.Before = pageLines, 0, 0
 	d, err := s.readTranscript(target, a)
 	if err != nil {
-		return nil, 0, "", err
+		return nil, 0, "", false, err
 	}
 	pages := [][]json.RawMessage{d.Entries}
-	end, path := d.Offset, d.Path
+	end, path = d.Offset, d.Path
 	start := d.Start
 	for start > 0 {
 		a.Before = start
 		p, err := s.readTranscript(target, a)
 		if err != nil {
-			return nil, 0, "", err
+			return nil, 0, "", false, err
 		}
 		if p.Truncated {
-			return nil, 0, "", errors.New("the transcript was replaced while downloading; try again")
+			return nil, 0, "", false, errors.New("the transcript was replaced while downloading; try again")
 		}
 		if p.Start >= start {
 			break // nothing further back could be read
@@ -237,11 +277,10 @@ func (s *Server) downloadAll(target string, a protocol.TranscriptArgs) ([]json.R
 		pages = append(pages, p.Entries)
 		start = p.Start
 	}
-	var all []json.RawMessage
 	for i := len(pages) - 1; i >= 0; i-- {
 		all = append(all, pages[i]...)
 	}
-	return all, end, path, nil
+	return all, end, path, start == 0, nil
 }
 
 func (s *Server) fetchTranscript(args json.RawMessage) (any, error) {
@@ -313,9 +352,22 @@ func (s *Server) fetchTranscript(args json.RawMessage) (any, error) {
 			added, meta.Offset, mode = len(fresh), targs.Offset, "updated"
 		}
 	}
+	if mode == "updated" && meta.Whole {
+		// The local copy, old part and new, must be exactly the machine's transcript up to here.
+		wargs := targs
+		if meta.Path != "" {
+			wargs.Path = meta.Path
+		}
+		if ok, err := s.checkWhole(id, wargs, meta.Offset, jsonlPath); err != nil {
+			return nil, err
+		} else if !ok {
+			s.o.Log.Printf("transcript %s: local copy does not match the machine's; downloading it again", a.SessionID)
+			mode, added = "downloaded", 0
+		}
+	}
 	if mode == "downloaded" {
 		targs.Offset = 0
-		entries, end, path, err := s.downloadAll(id, targs)
+		entries, end, path, whole, err := s.downloadAll(id, targs)
 		if err != nil {
 			return nil, err
 		}
@@ -327,7 +379,22 @@ func (s *Server) fetchTranscript(args json.RawMessage) (any, error) {
 		if err := os.WriteFile(jsonlPath, buf.Bytes(), 0o600); err != nil {
 			return nil, err
 		}
-		added, meta.Offset, meta.Path = len(entries), end, path
+		wargs := targs
+		wargs.Path = path
+		// When the machine could not page back to the start there is nothing whole to compare.
+		if whole {
+			ok, err := s.checkWhole(id, wargs, end, jsonlPath)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				_ = os.Remove(jsonlPath)
+				_ = os.Remove(metaPath)
+				s.o.Log.Printf("transcript %s: download does not match the machine's checksum; discarded", a.SessionID)
+				return nil, errors.New("the downloaded transcript does not match the machine's checksum (it may have been rewritten meanwhile); try again")
+			}
+		}
+		added, meta.Offset, meta.Path, meta.Whole = len(entries), end, path, whole
 	}
 	meta.Machine, meta.Session, meta.Fetched = name, a.SessionID, time.Now().UTC().Format(time.RFC3339)
 	if b, err := json.MarshalIndent(meta, "", "  "); err == nil {

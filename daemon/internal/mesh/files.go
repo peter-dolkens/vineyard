@@ -121,6 +121,10 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 	if len(data) > maxPutChunk {
 		return nil, fmt.Errorf("chunks are at most %d KB", maxPutChunk>>10)
 	}
+	if a.CRC != "" && protocol.ChunkCRC(data) != strings.ToLower(a.CRC) {
+		n.logf("file %s: chunk at %d failed its checksum; not written", a.ID, a.Offset)
+		return nil, fmt.Errorf("chunk at offset %d arrived damaged (checksum differs); send it again", a.Offset)
+	}
 
 	p := &n.puts
 	p.mu.Lock()
@@ -162,6 +166,16 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 	if a.Offset != t.n {
 		p.mu.Unlock()
 		return nil, fmt.Errorf("expected offset %d, got %d", t.n, a.Offset)
+	}
+	if a.Prefix != "" && t.n > 0 {
+		// A resumed transfer: what we hold must be what the sender thinks we hold.
+		held, err := protocol.FilePrefixSHA256(t.path, t.n)
+		if err != nil || held != strings.ToLower(a.Prefix) {
+			p.drop(t, a.ID)
+			p.mu.Unlock()
+			n.logf("file %s: resume refused: the %d bytes held do not match the sender's", a.ID, a.Offset)
+			return nil, fmt.Errorf("resume check failed: the %d bytes already received differ from the sender's; start again at offset 0", a.Offset)
+		}
 	}
 	if t.n+int64(len(data)) > t.args.Size {
 		p.drop(t, a.ID)

@@ -35,7 +35,7 @@ import (
 const (
 	minBinarySize  = 1 << 20                // a vineyardd build is several MB; anything smaller is a broken upload
 	maxBinarySize  = 64 << 20               // sanity bound on Size
-	staleAfter     = 60 * time.Second       // an upload with no chunk for this long has lost its sender
+	staleAfter     = 3 * time.Minute        // an upload with no chunk for this long may be taken over by a new sender
 	maxStagings    = 4                      // concurrent uploads (different digests) a daemon will hold
 	installerDelay = 500 * time.Millisecond // let the response reach the viewer before we go down
 )
@@ -53,8 +53,9 @@ type staging struct {
 }
 
 type upgrader struct {
-	mu  sync.Mutex
-	cur map[string]*staging // by digest
+	mu   sync.Mutex
+	cur  map[string]*staging // by digest
+	logf func(string, ...any)
 	// installing is set once a verified binary has been handed off; further uploads are refused.
 	installing bool
 }
@@ -63,6 +64,18 @@ func (u *upgrader) drop(st *staging) {
 	_ = st.f.Close()
 	_ = os.Remove(st.path)
 	delete(u.cur, st.sha)
+}
+
+func (u *upgrader) log(format string, args ...any) {
+	if u.logf != nil {
+		u.logf(format, args...)
+	}
+}
+
+// dropStale abandons an upload whose sender has gone quiet, and says so.
+func (u *upgrader) dropStale(st *staging) {
+	u.log("upgrade: dropping the upload of %.12s: %d of %d bytes, no chunk for %v", st.sha, st.n, st.size, time.Since(st.touched).Round(time.Second))
+	u.drop(st)
 }
 
 func (u *upgrader) dropAll() {
@@ -79,9 +92,19 @@ func (u *upgrader) receive(a protocol.UpgradeArgs, sha string, opened func(*stag
 		u.cur = map[string]*staging{}
 	}
 	st := u.cur[sha]
-	if st != nil && time.Since(st.touched) > staleAfter {
-		u.drop(st) // whoever was sending this has gone away; let the newcomer start over
+	// Staleness is about progress, not speed: the sender of an upload may continue it however long
+	// its last chunk took over a slow link. Only someone else (a new start at offset 0, or a full
+	// table) can take over an upload that has had nothing for staleAfter.
+	if st != nil && time.Since(st.touched) > staleAfter && !(a.Offset > 0 && a.Offset == st.n) {
+		u.dropStale(st)
 		st = nil
+	}
+	if st == nil && len(u.cur) >= maxStagings {
+		for _, o := range u.cur {
+			if time.Since(o.touched) > staleAfter {
+				u.dropStale(o)
+			}
+		}
 	}
 	if st == nil {
 		if a.Offset != 0 {
@@ -111,10 +134,23 @@ func (u *upgrader) receive(a protocol.UpgradeArgs, sha string, opened func(*stag
 	if a.Offset != st.n {
 		return nil, false, fmt.Errorf("offset mismatch: have %d bytes, got chunk at %d", st.n, a.Offset)
 	}
+	if a.Prefix != "" && st.n > 0 {
+		// A resumed upload: what is staged must be what the sender thinks it sent.
+		held, err := protocol.FilePrefixSHA256(st.path, st.n)
+		if err != nil || held != strings.ToLower(a.Prefix) {
+			u.log("upgrade: resume of %.12s refused: the %d bytes staged do not match the sender's", sha, st.n)
+			u.drop(st)
+			return nil, false, fmt.Errorf("resume check failed: the %d bytes already received differ from the sender's; start again at offset 0", st.n)
+		}
+	}
 	if a.Data != "" {
 		chunk, err := base64.StdEncoding.DecodeString(a.Data)
 		if err != nil {
 			return nil, false, fmt.Errorf("chunk is not valid base64: %w", err)
+		}
+		if a.CRC != "" && protocol.ChunkCRC(chunk) != strings.ToLower(a.CRC) {
+			u.log("upgrade: chunk of %.12s at %d failed its checksum; not written", sha, a.Offset)
+			return nil, false, fmt.Errorf("chunk at offset %d arrived damaged (checksum differs); send it again", a.Offset)
 		}
 		if st.n+int64(len(chunk)) > st.size {
 			u.drop(st)

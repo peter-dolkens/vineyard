@@ -10,6 +10,7 @@ import (
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/mesh"
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
+	"github.com/peter-dolkens/vineyard/daemon/internal/snapsync"
 )
 
 // linger keeps the viewer link this long after the last browser leaves, so a reload or a hop between
@@ -43,6 +44,9 @@ type Bridge struct {
 	pending map[string]chan protocol.Response
 	linger  *time.Timer
 	running bool // the dial loop is alive; there is never more than one
+	// streams turns snapshot streams from the daemon (if it sends them) back into whole entries;
+	// one per daemon connection, used only by the pump.
+	streams *snapsync.Viewer
 }
 
 type client struct {
@@ -187,6 +191,7 @@ func (b *Bridge) setState(state, errText string) {
 }
 
 func (b *Bridge) pump(conn *mesh.Conn) {
+	b.streams = &snapsync.Viewer{Logf: b.logf}
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -220,6 +225,17 @@ func (b *Bridge) handle(conn *mesh.Conn, line []byte) {
 	switch env.T {
 	case "ping":
 		_ = conn.Send(protocol.Ping{T: "pong"})
+	case "snapf", "snapd":
+		// Browsers keep the legacy shape: a stream message becomes the update it stands for.
+		e, resync := b.streams.Handle(env.T, line)
+		if resync != nil {
+			_ = conn.Send(resync)
+		}
+		if e != nil {
+			if u, err := json.Marshal(protocol.Update{T: "update", Entry: *e}); err == nil {
+				b.handle(conn, u)
+			}
+		}
 	case "fleet":
 		var f struct {
 			Self    string            `json:"self"`

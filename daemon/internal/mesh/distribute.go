@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,11 @@ import (
 // tries a given peer and version once, with a long backoff after a failure.
 
 const (
-	distChunk      = 512 << 10
+	// distChunk is one upgrade chunk. Small enough that a 15 KB/s link moves one in a few seconds,
+	// well inside distReqTimeout, and that a retry after a failure repeats little.
+	distChunk = 64 << 10
+	// distRetries bounds how often one push resumes after a failed chunk.
+	distRetries    = 8
 	distReqTimeout = 60 * time.Second
 	distRetryAfter = 15 * time.Minute
 )
@@ -152,14 +158,20 @@ func (n *Node) pushUpgrade(peerID, theirVersion, platform, bin string) {
 		n.logf("dist: %s has no release signature; daemons from 0.3.23 will refuse it", bin)
 	}
 	args := protocol.UpgradeArgs{Version: n.opts.Version, SHA256: sha, Size: int64(len(data))}
+	retries, resume := 0, false
 	for off := 0; off < len(data); {
 		end := min(off+distChunk, len(data))
 		a := args
 		a.Offset = int64(off)
 		a.Data = base64.StdEncoding.EncodeToString(data[off:end])
+		a.CRC = protocol.ChunkCRC(data[off:end])
 		a.Done = end == len(data)
 		if a.Done {
 			a.Signature = sig
+		}
+		if resume {
+			a.Prefix = protocol.PrefixSHA256(data[:off]) // the receiver checks what it holds first
+			resume = false
 		}
 		raw, err := n.request(l, "upgrade", a, distReqTimeout)
 		if err != nil {
@@ -171,6 +183,12 @@ func (n *Node) pushUpgrade(peerID, theirVersion, platform, bin string) {
 			case strings.Contains(msg, "already running"):
 				n.logf("dist: %s already runs %s", peerID, n.opts.Version)
 				ok = true
+			case retries < distRetries && retryableChunk(msg):
+				retries++
+				next := resumeOffset(msg, off, len(data))
+				n.logf("dist: chunk at %d to %s failed (%v); resuming at %d", off, peerID, err, next)
+				off, resume = next, next > 0
+				continue
 			default:
 				n.logf("dist: upgrade of %s failed at %d bytes: %v", peerID, off, err)
 			}
@@ -188,6 +206,33 @@ func (n *Node) pushUpgrade(peerID, theirVersion, platform, bin string) {
 		}
 		off = end
 	}
+}
+
+var haveRe = regexp.MustCompile(`(?:have|expected offset) (\d+)`)
+
+// retryableChunk reports whether a failed upload chunk is worth resuming: it timed out, arrived
+// damaged, or the receiver holds a different amount than we thought.
+func retryableChunk(msg string) bool {
+	for _, s := range []string{"timed out", "damaged", "offset mismatch", "expected offset", "start again at offset 0"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
+// resumeOffset is where to continue after a failed chunk at off: where the receiver says it is, the
+// start when it says so, or the same chunk again.
+func resumeOffset(msg string, off, size int) int {
+	if strings.Contains(msg, "start again at offset 0") {
+		return 0
+	}
+	if m := haveRe.FindStringSubmatch(msg); m != nil {
+		if have, err := strconv.Atoi(m[1]); err == nil && have >= 0 && have <= size {
+			return have
+		}
+	}
+	return off
 }
 
 // request sends one operation to the daemon at the far end of l and waits for its answer.
