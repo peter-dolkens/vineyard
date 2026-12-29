@@ -5,6 +5,7 @@
  */
 
 import type { FleetEntry, PeerStatus } from '../core/model.ts';
+import { OutOfSync, SnapStreams, type SnapDelta, type SnapFull } from '../core/snapsync.ts';
 
 /** How the server's link to the daemon stands; 'offline' means this page cannot reach the server. */
 export type LinkState = 'offline' | 'idle' | 'connecting' | 'connected' | 'disconnected';
@@ -14,6 +15,31 @@ export type ServerMsg =
   | { t: 'fleet'; self: string; entries: FleetEntry[]; peers: PeerStatus[] }
   | { t: 'update'; entry: FleetEntry }
   | { t: 'peerstatus'; peers: PeerStatus[] };
+
+/** What the event stream carries: machines travel as whole snapshots once and then as deltas. */
+export type WireMsg =
+  | Exclude<ServerMsg, { t: 'fleet' }>
+  | { t: 'fleet'; self: string; entries: FleetEntry[]; streams?: SnapFull[]; peers: PeerStatus[] }
+  | SnapFull
+  | SnapDelta;
+
+/** Turns stream messages into what the store takes. Throws OutOfSync when the stream must be reopened. */
+export function decodeMsg(streams: SnapStreams, m: WireMsg): ServerMsg {
+  switch (m.t) {
+    case 'snapf':
+      return { t: 'update', entry: streams.full(m) };
+    case 'snapd':
+      return { t: 'update', entry: streams.delta(m) };
+    case 'fleet':
+      streams.reset();
+      return { t: 'fleet', self: m.self, entries: [...(m.entries ?? []), ...(m.streams ?? []).map((f) => streams.full(f))], peers: m.peers };
+    default:
+      return m;
+  }
+}
+
+/** Reopening for a resync happens at once, but not again within this: a fault that persists must not spin. */
+const RESYNC_GAP_MS = 10_000;
 
 export interface ServerInfo {
   name: string;
@@ -63,16 +89,25 @@ export class Api {
     window.addEventListener('pageshow', () => !document.hidden && this.open());
   }
 
-  private open(): void {
+  private lastResync = 0;
+
+  private open(resync = ''): void {
     if (this.es && this.es.readyState !== EventSource.CLOSED) return;
-    const es = new EventSource('api/events');
+    const streams = new SnapStreams();
+    const es = new EventSource(`api/events?deltas=1${resync ? `&resync=${encodeURIComponent(resync)}` : ''}`);
     this.es = es;
     es.onmessage = (ev) => {
+      if (this.es !== es) return;
+      let m: ServerMsg;
       try {
-        this.emit(JSON.parse(ev.data) as ServerMsg);
-      } catch {
-        /* a partial or foreign line; the next full fleet corrects anything missed */
+        m = decodeMsg(streams, JSON.parse(ev.data) as WireMsg);
+      } catch (e) {
+        // A foreign line is skipped. A delta that does not fit means this page lost track of a machine:
+        // a new stream starts with every machine whole, and the server logs why it was asked for.
+        if (e instanceof OutOfSync) this.resync(es, e.message);
+        return;
       }
+      this.emit(m);
     };
     es.onerror = () => {
       // EventSource retries a dropped connection on its own (the server asks for 2 s), but gives up
@@ -88,6 +123,17 @@ export class Api {
         }, 1500);
       }
     };
+  }
+
+  private resync(es: EventSource, reason: string): void {
+    es.close();
+    const wait = Math.max(0, this.lastResync + RESYNC_GAP_MS - Date.now());
+    setTimeout(() => {
+      if (this.es !== es) return; // hidden or reopened meanwhile
+      this.lastResync = Date.now();
+      this.es = undefined;
+      this.open(reason);
+    }, wait);
   }
 
   private close(): void {

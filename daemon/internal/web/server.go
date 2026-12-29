@@ -1,8 +1,8 @@
 // Package web serves the mobile web app (`vineyardd web`): a static bundle plus a small HTTP bridge
 // to the local daemon, so a phone on the same network can see and drive the whole fleet.
 //
-// The browser talks to this process only: an event stream (/api/events) carries the fleet exactly as
-// the daemon tells a viewer, and POST /api/req relays one operation (transcript, send, respond, …)
+// The browser talks to this process only: an event stream (/api/events) carries the fleet, each machine
+// whole once and then as deltas (package snapsync), and POST /api/req relays one operation (transcript, send, respond, …)
 // to any machine through the local daemon. Every API call but pairing needs a paired device: a
 // browser that redeemed a single-use pairing code and holds the device credential it got back in an
 // HttpOnly cookie (devices.go). The guards in `guard` stop other web pages (cross-site requests, DNS
@@ -12,6 +12,7 @@ package web
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"embed"
 	"encoding/json"
@@ -116,8 +117,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/info", s.info)
 	mux.HandleFunc("POST /api/pair", s.pair)
 	mux.Handle("GET /api/events", s.paired(s.events))
-	mux.Handle("POST /api/req", s.paired(s.request))
-	mux.Handle("GET /api/log", s.paired(s.logTail))
+	mux.Handle("POST /api/req", compressed(s.paired(s.request)))
+	mux.Handle("GET /api/log", compressed(s.paired(s.logTail)))
 	mux.Handle("POST /api/restart", s.paired(s.restart))
 	mux.Handle("POST /api/pair/new", s.paired(s.pairNew))
 	mux.Handle("GET /api/devices", s.paired(s.devices))
@@ -126,11 +127,11 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET "+s.o.MeshPath, s.mesh)
 	}
 	static := http.FileServer(http.FS(s.files))
-	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /", compressed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Small files on a local network: always revalidate so a new build shows on the next load.
 		w.Header().Set("Cache-Control", "no-cache")
 		static.ServeHTTP(w, r)
-	})
+	})))
 	return s.guard(mux)
 }
 
@@ -230,12 +231,38 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
-	c := s.o.Bridge.subscribe()
+	q := r.URL.Query()
+	if why := q.Get("resync"); why != "" {
+		s.o.Bridge.logf("web: a browser lost track of a machine and reopened its stream: %.200q", why)
+	}
+	out := io.Writer(w)
+	var gz *gzip.Writer
+	h.Add("Vary", "Accept-Encoding")
+	if acceptsGzip(r) {
+		// One gzip stream for the whole connection: each message is flushed on its own, and the
+		// window carries over, so repeated names and paths cost little.
+		h.Set("Content-Encoding", "gzip")
+		gz = gzip.NewWriter(w)
+		defer gz.Close()
+		out = gz
+	}
+	c := s.o.Bridge.subscribe(q.Get("deltas") == "1")
 	defer s.o.Bridge.unsubscribe(c)
-	bw := bufio.NewWriter(w)
+	bw := bufio.NewWriter(out)
+	flush := func() error {
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		if gz != nil {
+			if err := gz.Flush(); err != nil {
+				return err
+			}
+		}
+		flusher.Flush()
+		return nil
+	}
 	_, _ = fmt.Fprint(bw, "retry: 2000\n\n")
-	_ = bw.Flush()
-	flusher.Flush()
+	_ = flush()
 	keep := time.NewTicker(sseKeepalive)
 	defer keep.Stop()
 	for {
@@ -254,7 +281,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				select {
 				case more, ok := <-c.ch:
 					if !ok {
-						_ = bw.Flush()
+						_ = flush()
 						return
 					}
 					_, _ = bw.WriteString("data: ")
@@ -264,16 +291,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 					drained = true
 				}
 			}
-			if bw.Flush() != nil {
+			if flush() != nil {
 				return
 			}
-			flusher.Flush()
 		case <-keep.C:
 			_, _ = bw.WriteString(": keepalive\n\n")
-			if bw.Flush() != nil {
+			if flush() != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }

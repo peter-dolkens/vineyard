@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/peter-dolkens/vineyard/daemon/internal/mesh"
+	"github.com/peter-dolkens/vineyard/daemon/internal/model"
 	"github.com/peter-dolkens/vineyard/daemon/internal/protocol"
 	"github.com/peter-dolkens/vineyard/daemon/internal/snapsync"
 )
@@ -37,20 +38,40 @@ type Bridge struct {
 	state   string // idle | connecting | connected | disconnected
 	lastErr string
 	self    string
-	order   []string                   // machine ids in first-seen order, for a stable fleet message
-	entries map[string]json.RawMessage // machine id → FleetEntry, as the daemon sent it
+	order   []string         // machine ids in first-seen order, for a stable fleet message
+	entries map[string]*held // machine id → what the daemon last said of it
 	peers   json.RawMessage
 	clients map[*client]struct{}
 	pending map[string]chan protocol.Response
 	linger  *time.Timer
 	running bool // the dial loop is alive; there is never more than one
-	// streams turns snapshot streams from the daemon (if it sends them) back into whole entries;
-	// one per daemon connection, used only by the pump.
+	// streams checks and applies the daemon's snapshot streams; one per daemon connection, used only
+	// by the pump.
 	streams *snapsync.Viewer
+}
+
+// held is one machine as the daemon last described it. st is the state browsers that take deltas hold
+// of it: all of them get every message from the moment they subscribe (or are dropped), so what the
+// bridge last sent is what each of them has. raw is the entry in the legacy shape, for browsers that do
+// not; it is nil until one of those needs it.
+type held struct {
+	entry model.FleetEntry
+	st    *snapsync.State
+	raw   json.RawMessage
+}
+
+func (h *held) legacy() json.RawMessage {
+	if h.raw == nil {
+		h.raw, _ = json.Marshal(h.entry)
+	}
+	return h.raw
 }
 
 type client struct {
 	ch chan []byte
+	// deltas: the page understands snapf/snapd (src/core/snapsync.ts). A page loaded from an older
+	// version does not ask for them and gets whole entries.
+	deltas bool
 }
 
 func NewBridge(dial func() (*mesh.Conn, error), logf func(string, ...any)) *Bridge {
@@ -58,7 +79,7 @@ func NewBridge(dial func() (*mesh.Conn, error), logf func(string, ...any)) *Brid
 		dial:    dial,
 		logf:    logf,
 		state:   "idle",
-		entries: map[string]json.RawMessage{},
+		entries: map[string]*held{},
 		clients: map[*client]struct{}{},
 		pending: map[string]chan protocol.Response{},
 	}
@@ -66,8 +87,8 @@ func NewBridge(dial func() (*mesh.Conn, error), logf func(string, ...any)) *Brid
 
 // subscribe registers a browser. The returned channel starts with the current state and, when the
 // daemon link is up, the whole fleet; it is closed if the browser falls too far behind.
-func (b *Bridge) subscribe() *client {
-	c := &client{ch: make(chan []byte, 512)}
+func (b *Bridge) subscribe(deltas bool) *client {
+	c := &client{ch: make(chan []byte, 512), deltas: deltas}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.clients[c] = struct{}{}
@@ -78,13 +99,13 @@ func (b *Bridge) subscribe() *client {
 	if !b.running {
 		b.running = true
 		b.state = "connecting"
-		b.broadcastLocked(b.stateMsgLocked())
+		b.broadcastLocked(same(b.stateMsgLocked()))
 		go b.run()
 	} else {
 		c.ch <- b.stateMsgLocked()
 	}
 	if b.state == "connected" && len(b.entries) > 0 {
-		c.ch <- b.fleetMsgLocked()
+		c.ch <- b.fleetMsgLocked(deltas)
 	}
 	return c
 }
@@ -111,7 +132,7 @@ func (b *Bridge) detachIfUnwatched() {
 	conn := b.conn
 	b.conn = nil
 	b.state = "idle"
-	b.entries = map[string]json.RawMessage{}
+	b.entries = map[string]*held{}
 	b.order = nil
 	b.peers = nil
 	b.mu.Unlock()
@@ -155,7 +176,7 @@ func (b *Bridge) run() {
 		b.conn = conn
 		b.state = "connected"
 		b.lastErr = ""
-		b.broadcastLocked(b.stateMsgLocked())
+		b.broadcastLocked(same(b.stateMsgLocked()))
 		b.mu.Unlock()
 		b.logf("attached to the local daemon as a viewer")
 
@@ -187,7 +208,7 @@ func (b *Bridge) setState(state, errText string) {
 	}
 	b.state = state
 	b.lastErr = errText
-	b.broadcastLocked(b.stateMsgLocked())
+	b.broadcastLocked(same(b.stateMsgLocked()))
 }
 
 func (b *Bridge) pump(conn *mesh.Conn) {
@@ -226,16 +247,23 @@ func (b *Bridge) handle(conn *mesh.Conn, line []byte) {
 	case "ping":
 		_ = conn.Send(protocol.Ping{T: "pong"})
 	case "snapf", "snapd":
-		// Browsers keep the legacy shape: a stream message becomes the update it stands for.
 		e, resync := b.streams.Handle(env.T, line)
 		if resync != nil {
 			_ = conn.Send(resync)
 		}
-		if e != nil {
-			if u, err := json.Marshal(protocol.Update{T: "update", Entry: *e}); err == nil {
-				b.handle(conn, u)
+		if e == nil {
+			return
+		}
+		var d *protocol.SnapDelta
+		if env.T == "snapd" {
+			d = &protocol.SnapDelta{}
+			if json.Unmarshal(line, d) != nil {
+				d = nil
 			}
 		}
+		b.mu.Lock()
+		b.updateLocked(*e, nil, b.streams.State(e.Snapshot.MachineID), d, line)
+		b.mu.Unlock()
 	case "fleet":
 		var f struct {
 			Self    string            `json:"self"`
@@ -247,24 +275,27 @@ func (b *Bridge) handle(conn *mesh.Conn, line []byte) {
 		}
 		b.mu.Lock()
 		b.self = f.Self
-		b.entries = map[string]json.RawMessage{}
+		b.entries = map[string]*held{}
 		b.order = nil
-		for _, e := range f.Entries {
-			b.putEntryLocked(e)
+		for _, raw := range f.Entries {
+			var e model.FleetEntry
+			if json.Unmarshal(raw, &e) == nil && e.Snapshot.MachineID != "" {
+				b.putLocked(&held{entry: e, st: b.stateOf(e), raw: raw})
+			}
 		}
 		b.peers = f.Peers
-		b.broadcastLocked(b.fleetMsgLocked())
+		b.broadcastLocked(func(deltas bool) []byte { return b.fleetMsgLocked(deltas) })
 		b.mu.Unlock()
-	case "update":
+	case "update": // a daemon that does not send streams
 		var u struct {
 			Entry json.RawMessage `json:"entry"`
 		}
-		if json.Unmarshal(line, &u) != nil || len(u.Entry) == 0 {
+		var e model.FleetEntry
+		if json.Unmarshal(line, &u) != nil || len(u.Entry) == 0 || json.Unmarshal(u.Entry, &e) != nil || e.Snapshot.MachineID == "" {
 			return
 		}
 		b.mu.Lock()
-		b.putEntryLocked(u.Entry)
-		b.broadcastLocked(line)
+		b.updateLocked(e, u.Entry, b.stateOf(e), nil, nil)
 		b.mu.Unlock()
 	case "peerstatus":
 		var p struct {
@@ -275,7 +306,7 @@ func (b *Bridge) handle(conn *mesh.Conn, line []byte) {
 		}
 		b.mu.Lock()
 		b.peers = p.Peers
-		b.broadcastLocked(line)
+		b.broadcastLocked(same(line))
 		b.mu.Unlock()
 	case "res":
 		var r protocol.Response
@@ -292,20 +323,57 @@ func (b *Bridge) handle(conn *mesh.Conn, line []byte) {
 	}
 }
 
-func (b *Bridge) putEntryLocked(raw json.RawMessage) {
-	var e struct {
-		Snapshot struct {
-			MachineID string `json:"machineId"`
-		} `json:"snapshot"`
+// stateOf builds the stream state of an entry that came whole; nil if it cannot, and then the machine
+// goes to every browser in the legacy shape.
+func (b *Bridge) stateOf(e model.FleetEntry) *snapsync.State {
+	st, err := snapsync.FromSnapshot(e.Snapshot)
+	if err != nil {
+		b.logf("web: snapshot of %s: %v", e.Snapshot.MachineID, err)
+		return nil
 	}
-	if json.Unmarshal(raw, &e) != nil || e.Snapshot.MachineID == "" {
-		return
-	}
-	id := e.Snapshot.MachineID
+	return st
+}
+
+func (b *Bridge) putLocked(h *held) {
+	id := h.entry.Snapshot.MachineID
 	if _, ok := b.entries[id]; !ok {
 		b.order = append(b.order, id)
 	}
-	b.entries[id] = raw
+	b.entries[id] = h
+}
+
+// updateLocked stores a machine's new entry and tells every browser: those that take deltas get what
+// changed since the state they hold, or the machine whole when there is no such state. d, when the
+// daemon sent a delta, is that message and line its bytes, passed on as they are if they apply.
+func (b *Bridge) updateLocked(e model.FleetEntry, raw json.RawMessage, st *snapsync.State, d *protocol.SnapDelta, line []byte) {
+	id := e.Snapshot.MachineID
+	var prev *snapsync.State
+	if h := b.entries[id]; h != nil {
+		prev = h.st
+	}
+	h := &held{entry: e, st: st, raw: raw}
+	b.putLocked(h)
+	b.broadcastLocked(func(deltas bool) []byte {
+		if !deltas || st == nil {
+			out, _ := json.Marshal(protocol.Update{T: "update", Entry: e})
+			return out
+		}
+		meta := &protocol.EntryMeta{Online: e.Online, Via: e.Via, LastSeen: e.LastSeen, ReceivedAt: e.ReceivedAt}
+		var out []byte
+		switch {
+		case prev != nil && d != nil && d.Epoch == prev.Epoch && d.Base == prev.Seq && d.BaseDig == prev.Digest:
+			return line
+		case prev != nil && prev.Epoch == st.Epoch && (snapsync.Same(prev, st) || st.Seq > prev.Seq):
+			m := snapsync.Delta(id, prev, st, nil)
+			m.Meta = meta
+			out, _ = json.Marshal(m)
+		default:
+			m := snapsync.Full(id, st)
+			m.Meta = meta
+			out, _ = json.Marshal(m)
+		}
+		return out
+	})
 }
 
 func (b *Bridge) stateMsgLocked() []byte {
@@ -313,24 +381,47 @@ func (b *Bridge) stateMsgLocked() []byte {
 	return out
 }
 
-func (b *Bridge) fleetMsgLocked() []byte {
+// fleetMsgLocked is the whole fleet. For a browser that takes deltas, "streams" holds each machine as
+// the snapf message its deltas then build on, and "entries" only machines without a stream state.
+func (b *Bridge) fleetMsgLocked(deltas bool) []byte {
 	entries := make([]json.RawMessage, 0, len(b.order))
+	streams := []protocol.SnapFull{}
 	for _, id := range b.order {
-		entries = append(entries, b.entries[id])
+		h := b.entries[id]
+		if !deltas || h.st == nil {
+			entries = append(entries, h.legacy())
+			continue
+		}
+		f := snapsync.Full(id, h.st)
+		f.Meta = &protocol.EntryMeta{Online: h.entry.Online, Via: h.entry.Via, LastSeen: h.entry.LastSeen, ReceivedAt: h.entry.ReceivedAt}
+		streams = append(streams, f)
 	}
 	peers := b.peers
 	if len(peers) == 0 {
 		peers = json.RawMessage("[]")
 	}
-	out, _ := json.Marshal(map[string]any{"t": "fleet", "self": b.self, "entries": entries, "peers": peers})
+	m := map[string]any{"t": "fleet", "self": b.self, "entries": entries, "peers": peers}
+	if deltas {
+		m["streams"] = streams
+	}
+	out, _ := json.Marshal(m)
 	return out
 }
 
-// broadcastLocked hands a message to every browser; one that cannot keep up is dropped (its stream
-// ends and the page reconnects) rather than holding up the rest.
-func (b *Bridge) broadcastLocked(msg []byte) {
+func same(msg []byte) func(bool) []byte { return func(bool) []byte { return msg } }
+
+// broadcastLocked hands a message to every browser, built at most once for those that take deltas and
+// once for those that do not; one that cannot keep up is dropped (its stream ends and the page
+// reconnects) rather than holding up the rest.
+func (b *Bridge) broadcastLocked(build func(deltas bool) []byte) {
+	msgs := map[bool][]byte{}
 	dropped := false
 	for c := range b.clients {
+		msg, ok := msgs[c.deltas]
+		if !ok {
+			msg = build(c.deltas)
+			msgs[c.deltas] = msg
+		}
 		select {
 		case c.ch <- msg:
 		default:
