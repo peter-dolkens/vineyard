@@ -13,6 +13,7 @@ import { isDelegating, shownState, shownStateLabel } from '../core/subagents.ts'
 import { isNarration } from '../core/thinking.ts';
 import { peerPrompt, unwrapCrossSession } from '../core/crossSession.ts';
 import { commandLine, parseCommandText, settingCommand, type CommandText } from '../core/localCommand.ts';
+import { compactSummary, interruption, parseTaskNotifications, subagentReport, taskOutcome, tookText, type TaskNotification } from '../core/notices.ts';
 import { parseVineyardMessage, replyStatus, vineyardTool, type VineyardMessage } from '../core/vineyardMessage.ts';
 
 declare function acquireVsCodeApi(): { postMessage(m: unknown): void };
@@ -522,6 +523,7 @@ function resetLog() {
   toolNames.clear();
   lastCommand = undefined;
   commandCaveat = false;
+  reportNotes.clear();
   turnsEl.innerHTML = '';
   currentTurn = undefined;
   Object.assign(stats, { input: 0, cacheRead: 0, cacheCreate: 0, output: 0, lastCacheRead: 0, lastCacheCreate: 0, lastInput: 0, calls: 0, toolCalls: 0, turns: 0, cacheUsage: undefined, cacheRequestAt: undefined, cacheRespondedAt: undefined, cacheTtlMs: undefined, compactedAt: undefined });
@@ -820,13 +822,13 @@ function vyFact(label: string, value: string | HTMLElement): HTMLElement {
  * A prompt Vineyard put into the session: another agent's message, a reply, or a restart notice. A
  * coloured block headed by where it came from, showing the first lines until it is opened.
  */
-function vineyardBlock(m: VineyardMessage, sticky: HTMLElement): HTMLElement {
+function vineyardBlock(m: VineyardMessage, sticky: HTMLElement, icon?: string): HTMLElement {
   const reply = m.kind === 'reply' ? replyStatus(m.status) : undefined;
   const block = el('div', `vy vy-${m.kind}${reply ? ` vy-${reply.tone}` : ''}`);
   const head = el('div', 'vy-head');
   head.setAttribute('role', 'button');
   head.tabIndex = 0;
-  head.appendChild(el('i', `codicon codicon-${m.kind === 'message' ? 'mail' : m.kind === 'reply' ? 'reply' : 'debug-restart'}`));
+  head.appendChild(el('i', `codicon codicon-${icon ? icon : m.kind === 'message' ? 'mail' : m.kind === 'reply' ? 'reply' : 'debug-restart'}`));
   const title = el('span', 'vy-title');
   if (m.kind === 'notice') title.textContent = m.title;
   else {
@@ -940,20 +942,95 @@ function renderCommand(c: CommandText, time: string): string {
   return c.rest;
 }
 
+/** Subagent reports drawn whose "finished" notification, which names the agent, has yet to come. By task id. */
+const reportNotes = new Map<string, HTMLElement>();
+const TASK_ICON: Record<string, string> = { Agent: 'robot', 'Background agent': 'robot', 'Background command': 'terminal', Monitor: 'pulse' };
+
+/** One slim line on the rail that opens to the details: a background task's news, or a subagent's report. */
+function taskNote(time: string): HTMLElement {
+  const note = el('details', 'task');
+  note.appendChild(el('summary'));
+  note.appendChild(el('div', 'task-body'));
+  turnFor().appendChild(rail('task', note, time));
+  return note;
+}
+
+function taskHead(note: HTMLElement, icon: string, time: string, title: string, aside?: string, outcome?: string) {
+  const sum = note.querySelector('summary')!;
+  sum.replaceChildren(el('i', `codicon codicon-${icon}`), el('span', 'task-title', title));
+  if (aside) sum.appendChild(el('span', 'task-event', aside));
+  if (outcome) sum.appendChild(el('span', 'vy-status', outcome));
+  sum.appendChild(el('span', 'cmd-time', time));
+}
+
+function renderReport(taskId: string, text: string, time: string) {
+  const note = taskNote(time);
+  taskHead(note, 'robot', time, 'Report from a subagent');
+  note.querySelector('.task-body')!.appendChild(md(text, true));
+  if (taskId) reportNotes.set(taskId, note);
+}
+
+function renderNotification(n: TaskNotification, time: string) {
+  // A subagent hands its report back first: the notification then only says whose it was.
+  const note = reportNotes.get(n.taskId) ?? taskNote(time);
+  reportNotes.delete(n.taskId);
+  note.classList.add(`task-${n.tone}`);
+  taskHead(note, TASK_ICON[n.subject ?? ''] ?? 'bell', time, n.name ?? n.what, n.event?.split('\n')[0], taskOutcome(n));
+  const body = note.querySelector('.task-body')!;
+  if (n.event) body.appendChild(outputBlock(n.event, false));
+  if (n.result) body.appendChild(md(n.result, true));
+  const facts = el('div', 'vy-facts');
+  if (n.subject) facts.appendChild(vyFact('What', [n.subject, n.what].filter(Boolean).join(' ')));
+  if (n.durationMs) facts.appendChild(vyFact('Took', tookText(n.durationMs) + (n.toolUses ? `, ${n.toolUses} tool calls` : '')));
+  if (n.note) facts.appendChild(vyFact('Note', n.note));
+  if (n.outputFile) facts.appendChild(vyFact('Output', n.outputFile));
+  if (n.taskId) facts.appendChild(vyFact('Task id', n.taskId));
+  body.appendChild(facts);
+}
+
+/** Text Claude Code wrote in the user's place, drawn as what it is; false when it is a prompt. */
+function renderNotice(t: string, time: string): boolean {
+  const news = parseTaskNotifications(t);
+  if (news) {
+    for (const n of news) renderNotification(n, time);
+    return true;
+  }
+  const stopped = interruption(t);
+  if (stopped) {
+    const note = el('div', 'cmd stopped');
+    note.append(el('i', 'codicon codicon-circle-slash'), el('span', 'cmd-text', stopped), el('span', 'cmd-time', time));
+    turnFor().appendChild(rail('system', note, time));
+    return true;
+  }
+  const summary = compactSummary(t);
+  if (summary !== undefined) {
+    startVineyard({ kind: 'notice', title: 'Conversation summary', reason: 'what the agent carries on from', body: summary }, time, 'archive');
+    return true;
+  }
+  return false;
+}
+
+/** A turn opened by something other than a typed prompt, headed by a coloured block saying what. */
+function startVineyard(m: VineyardMessage, time: string, icon?: string, note?: string) {
+  const sticky = el('div', 'turn-prompt');
+  if (stampKey) sticky.dataset.k = `${stampKey}:${stampSeq++}`;
+  sticky.classList.add('vineyard', `from-${m.kind === 'reply' ? replyStatus(m.status).tone : m.kind}`);
+  sticky.appendChild(el('span', 'marker'));
+  sticky.appendChild(vineyardBlock(m, sticky, icon));
+  sticky.appendChild(el('div', 'meta', [time, note].filter(Boolean).join(' · ')));
+  openTurn(el('section', 'turn'), sticky);
+}
+
 function startTurn(promptText: string, time: string, cross: boolean, images: string[] = [], note?: string) {
   clearEchoes(promptText);
+  const vineyard = parseVineyardMessage(promptText);
+  if (vineyard) {
+    startVineyard(vineyard, time, undefined, note);
+    return;
+  }
   const turn = el('section', 'turn');
   const sticky = el('div', 'turn-prompt');
   if (stampKey) sticky.dataset.k = `${stampKey}:${stampSeq++}`;
-  const vineyard = parseVineyardMessage(promptText);
-  if (vineyard) {
-    sticky.classList.add('vineyard', `from-${vineyard.kind === 'reply' ? replyStatus(vineyard.status).tone : vineyard.kind}`);
-    sticky.appendChild(el('span', 'marker'));
-    sticky.appendChild(vineyardBlock(vineyard, sticky));
-    sticky.appendChild(el('div', 'meta', [time, note].filter(Boolean).join(' · ')));
-    openTurn(turn, sticky);
-    return;
-  }
   const bubble = el('div', 'bubble' + (cross ? ' cross' : ''));
   if (promptText) bubble.appendChild(md(promptText, true));
   if (images.length) bubble.appendChild(promptImages(images));
@@ -1035,6 +1112,19 @@ function renderEntry(e: Entry) {
   }
   // A message sent through the cross-session inbox (Vineyard's own, to an observed session): Claude
   // Code 2.1.301 writes it as a meta prompt, which every other check here would skip.
+  if (type === 'user' && e.isMeta === true && !side) {
+    const text = typeof e.message?.content === 'string' ? e.message.content : (e.message?.content ?? []).map((b: any) => (b.type === 'text' ? b.text : '')).join('\n');
+    const report = subagentReport(text, e.origin);
+    if (report) {
+      renderReport(report.taskId, report.text, time);
+      return;
+    }
+    // A prompt the session set for itself (a cron job, a wakeup): meta, but it is why the agent starts working.
+    if (e.wakeupSource && text.trim()) {
+      startVineyard({ kind: 'notice', title: 'Scheduled prompt', reason: text.trim().split('\n')[0], body: text.trim() }, time, 'clock');
+      return;
+    }
+  }
   const peer = type === 'user' && e.isMeta === true && !side ? peerPrompt(e) : undefined;
   if (peer) {
     startTurn(peer.text, time, true);
@@ -1070,6 +1160,7 @@ function renderEntry(e: Entry) {
             if (!t) break;
           }
           commandCaveat = false;
+          if (renderNotice(t, time)) break;
           const cross = unwrapCrossSession(t);
           startTurn(cross ? cross.text : t, time, !!cross, images);
           images = [];
@@ -1172,14 +1263,19 @@ function renderEntry(e: Entry) {
  * A message sent while the agent was mid-turn. Claude records it as a queued_command attachment
  * rather than a prompt, at the point the agent reads it (after the tool results it was waiting on)
  * but stamped with when it was sent. What the agent does next answers it, so it opens a turn of its
- * own and pins like any prompt. Background task notifications travel the same way and are not
- * messages.
+ * own and pins like any prompt. Background task notifications and subagent reports travel the same way
+ * and are drawn as notes.
  */
 function renderQueuedPrompt(att: any, time: string) {
-  if (att.commandMode && att.commandMode !== 'prompt') return;
+  if (att.commandMode && att.commandMode !== 'prompt' && att.commandMode !== 'task-notification') return;
   const blocks: any[] = Array.isArray(att.prompt) ? att.prompt : typeof att.prompt === 'string' ? [{ type: 'text', text: att.prompt }] : [];
   const t = blocks.map((b) => (b.type === 'text' ? String(b.text ?? '') : '')).join('\n').trim();
-  if (/^<(?:task-notification|agent-message)\b/.test(t)) return; // not messages: a task's end, a subagent's hand-back
+  const report = subagentReport(t, att.origin);
+  if (report) {
+    renderReport(report.taskId, report.text, time);
+    return;
+  }
+  if (renderNotice(t, time) || /^<agent-message\b/.test(t)) return; // the rest of what a subagent sends is its progress
   const images = blocks.flatMap((b) => (b.type === 'image' && b.source?.type === 'base64' && /^image\/(png|jpeg|gif|webp)$/.test(b.source.media_type) ? [`data:${b.source.media_type};base64,${b.source.data}`] : []));
   if (!t && !images.length) return;
   const cross = unwrapCrossSession(t);

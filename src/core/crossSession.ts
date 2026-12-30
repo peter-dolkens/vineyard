@@ -31,7 +31,7 @@ export function unwrapCrossSession(text: string): CrossSessionMessage | undefine
   if (prose) t = t.replace(PEER_HEAD, '').replace(PEER_TAIL, '').trim();
   // A message from another session nests the tag form inside the prose one.
   if (/^<cross-session-message\b/.test(t)) t = t.replace(TAGS, '').trim();
-  else if (!prose) return undefined;
+  else if (!prose && !VINEYARD_HEAD.test(t)) return undefined; // read mid-turn, Vineyard's line can come without a wrapper
   if (NOT_A_MESSAGE.test(t)) return undefined;
   const fromVineyard = VINEYARD_HEAD.test(t);
   return { text: fromVineyard ? t.replace(VINEYARD_HEAD, '').trim() : t, fromVineyard };

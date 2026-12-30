@@ -248,6 +248,27 @@ details.vy-tool > summary > .codicon { color: var(--vy); }
 .cmd-time { opacity: 0.5; font-size: 10px; }
 .cmd-output { flex-basis: 100%; opacity: 0.8; max-height: 240px; overflow: auto; }
 
+/* a background task's news or a subagent's report: one slim line that opens to the details. --vy as above. */
+.ev-task > .marker { border-color: var(--vscode-descriptionForeground); width: 8px; height: 8px; left: -18px; top: 9px; }
+.task { --vy: var(--vscode-descriptionForeground, #8a8a8a); width: fit-content; max-width: 100%; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--vy) 40%, transparent); border-radius: 13px; background: color-mix(in srgb, var(--vy) 8%, transparent); font-size: 12px; overflow: hidden; }
+.task[open] { width: 100%; }
+.task-ok { --vy: var(--vscode-charts-green, #89d185); }
+.task-attention { --vy: var(--vscode-charts-orange, #d18616); }
+.task-error { --vy: var(--vscode-charts-red, #f14c4c); }
+.task > summary { display: flex; align-items: center; gap: 7px; padding: 4px 10px; cursor: pointer; list-style: none; }
+.task > summary::-webkit-details-marker { display: none; }
+.task > summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; border-radius: 13px; }
+.task > summary > .codicon { font-size: 14px; flex-shrink: 0; color: var(--vy); }
+.task-title { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task[open] .task-title { white-space: normal; overflow-wrap: anywhere; }
+.task-event { opacity: 0.75; min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task[open] .task-event { display: none; }
+.task .cmd-time { flex-shrink: 0; }
+.task .vy-status { margin-left: 0; }
+.task-body { padding: 4px 12px 8px; border-top: 1px solid color-mix(in srgb, var(--vy) 25%, transparent); }
+.task .vy-facts { display: block; border-top: none; padding: 4px 0 0; }
+.cmd.stopped > .codicon { color: var(--vscode-descriptionForeground); }
+
 /* images sent with a prompt: small in the sticky prompt, full width on a click */
 .prompt-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .prompt-images:first-child { margin-top: 0; }

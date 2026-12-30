@@ -6,6 +6,7 @@
  */
 
 import { commandLine, parseCommandText } from './localCommand.ts';
+import { compactSummary, interruption, notificationLine, parseTaskNotifications } from './notices.ts';
 
 export type VineyardMessage =
   | { kind: 'message'; machine: string; session?: string; hops: number; body: string }
@@ -87,6 +88,11 @@ export function replyStatus(status: string): { label: string; tone: 'ok' | 'atte
 export function promptPreview(text: string): string {
   const m = parseVineyardMessage(text);
   if (!m) {
+    const news = parseTaskNotifications(text);
+    if (news?.length) return notificationLine(news[0]!);
+    if (compactSummary(text) !== undefined) return 'Conversation summary';
+    const stopped = interruption(text);
+    if (stopped) return stopped;
     const c = parseCommandText(text);
     return c ? c.rest || commandLine(c) || c.output || text : text;
   }
