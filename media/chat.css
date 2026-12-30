@@ -192,6 +192,62 @@ body.subagent-view #input, body.subagent-view #btnSend, body.subagent-view #btnA
 .turn-prompt .bubble .md { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .turn-prompt.expanded .bubble .md { display: block; }
 .turn-prompt .bubble.cross { border-style: dashed; }
+
+/* what Vineyard put into the session: another agent's message, a reply, a restart notice. --vy is the
+   block's colour: purple for a message, blue for a finished reply, orange when that agent waits on
+   someone, red when it failed, grey for a notice. */
+.vy { --vy: var(--vscode-charts-purple, #b180d7); border: 1px solid color-mix(in srgb, var(--vy) 45%, transparent); border-left: 4px solid var(--vy); border-radius: 8px; background: color-mix(in srgb, var(--vy) 11%, var(--vscode-editor-background)); overflow: hidden; cursor: default; }
+.vy-reply { --vy: var(--vscode-charts-blue, #3794ff); }
+.vy-attention { --vy: var(--vscode-charts-orange, #d18616); }
+.vy-error { --vy: var(--vscode-charts-red, #f14c4c); }
+.vy-notice { --vy: var(--vscode-descriptionForeground, #8a8a8a); }
+.vy-head { display: flex; align-items: center; gap: 7px; padding: 7px 10px; font-size: 12px; cursor: pointer; }
+.vy-head:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; border-radius: 6px; }
+.vy-head > .codicon:first-child { color: var(--vy); }
+.vy-title { white-space: nowrap; flex-shrink: 0; }
+.vy-session { opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.vy-session.link { cursor: pointer; }
+.vy-session.link:hover, .vy-session.link:focus-visible { text-decoration: underline; opacity: 1; }
+.vy-status { margin-left: auto; flex-shrink: 0; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--vy) 60%, transparent); background: color-mix(in srgb, var(--vy) 20%, transparent); }
+.vy-chevron { opacity: 0.6; transition: transform .1s; flex-shrink: 0; }
+.vy-title:last-of-type + .vy-chevron, .vy-session + .vy-chevron { margin-left: auto; }
+.vy-body { padding: 0 12px 8px; cursor: pointer; }
+.turn-prompt .vy-body .md { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.vy-notice .vy-body { display: none; }
+.vy-facts { display: none; padding: 7px 12px 8px; border-top: 1px solid color-mix(in srgb, var(--vy) 25%, transparent); font-size: 11px; }
+.vy-fact { display: flex; gap: 8px; line-height: 1.6; }
+.vy-label { flex: 0 0 76px; opacity: 0.6; }
+.vy-value { min-width: 0; overflow-wrap: anywhere; }
+.turn-prompt.expanded .vy-chevron { transform: rotate(180deg); }
+.turn-prompt.expanded .vy-body { display: block; cursor: auto; }
+.turn-prompt.expanded .vy-body .md { display: block; }
+.turn-prompt.expanded .vy-facts { display: block; }
+/* open, a long one must scroll with the page: pinned, it would cover the turn it heads */
+.turn-prompt.vineyard.expanded { position: relative; }
+.turn-prompt.vineyard { cursor: default; }
+.turn-prompt.from-message .marker { border-color: var(--vscode-charts-purple, #b180d7); background: var(--vscode-charts-purple, #b180d7); }
+.turn-prompt.from-ok .marker { border-color: var(--vscode-charts-blue, #3794ff); background: var(--vscode-charts-blue, #3794ff); }
+.turn-prompt.from-attention .marker { border-color: var(--vscode-charts-orange, #d18616); background: var(--vscode-charts-orange, #d18616); }
+.turn-prompt.from-error .marker { border-color: var(--vscode-charts-red, #f14c4c); background: var(--vscode-charts-red, #f14c4c); }
+.turn-prompt.from-notice .marker { border-color: var(--vscode-descriptionForeground); background: var(--vscode-editor-background); }
+/* this agent's calls to Vineyard's tools, in the same family */
+details.vy-tool { --vy: var(--vscode-charts-purple, #b180d7); border-left: 3px solid var(--vy); }
+details.vy-tool > summary > .codicon { color: var(--vy); }
+.vy-sent { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, var(--vy) 11%, transparent); }
+.vy-fact .vy-session { white-space: normal; overflow-wrap: anywhere; }
+.vy-tool .vy-facts { display: block; border-top: none; padding: 0 2px; }
+
+/* a slash command Claude Code ran itself: one slim line, a tinted pill when it changed a setting */
+.ev-command > .marker { border-color: var(--vscode-charts-yellow, #cca700); width: 8px; height: 8px; left: -18px; top: 9px; }
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; width: fit-content; max-width: 100%; box-sizing: border-box; padding: 4px 10px; border-radius: 13px; font-size: 12px; border: 1px solid var(--vscode-panel-border, rgba(128,128,128,.3)); }
+.cmd-setting { border-color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 45%, transparent); background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 11%, transparent); }
+.cmd > .codicon { color: var(--vscode-charts-yellow, #cca700); font-size: 14px; }
+.cmd.failed { border-color: var(--vscode-errorForeground); background: transparent; }
+.cmd.failed > .codicon { color: var(--vscode-errorForeground); }
+.cmd-text { min-width: 0; overflow-wrap: anywhere; }
+.cmd-time { opacity: 0.5; font-size: 10px; }
+.cmd-output { flex-basis: 100%; opacity: 0.8; max-height: 240px; overflow: auto; }
+
 /* images sent with a prompt: small in the sticky prompt, full width on a click */
 .prompt-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .prompt-images:first-child { margin-top: 0; }

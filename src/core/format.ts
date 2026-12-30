@@ -64,6 +64,15 @@ export function agentLabel(agent: Agent): string {
   return agent.title ?? agent.name ?? agent.sessionId.slice(0, 8);
 }
 
+/** A session anywhere in the fleet by its Claude session id. */
+export function findSession<M extends { entry: { snapshot: { agents: Agent[] } } }>(machines: readonly M[], sessionId: string): { agent: Agent; machine: M } | undefined {
+  for (const machine of machines) {
+    const agent = machine.entry.snapshot.agents.find((a) => a.sessionId === sessionId);
+    if (agent) return { agent, machine };
+  }
+  return undefined;
+}
+
 export function subagentLabel(sub: Subagent): string {
   return sub.description || sub.type || sub.agentId.slice(0, 8);
 }

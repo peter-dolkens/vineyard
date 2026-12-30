@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { promptPreview } from '../core/vineyardMessage.ts';
 import { DaemonClient, type DaemonConnState } from './daemonClient.ts';
 import { FleetService, type MachineView } from './fleet.ts';
 import type { Agent } from '../core/model.ts';
@@ -386,9 +387,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     const live = new Set(machine.entry.snapshot.agents.filter((a) => a.alive).map((a) => a.sessionId));
     const items = sessions.map((s) => ({
-      label: `${live.has(s.sessionId) ? '$(circle-large-filled) ' : ''}${s.title || s.firstPrompt || s.sessionId.slice(0, 8)}`,
+      label: `${live.has(s.sessionId) ? '$(circle-large-filled) ' : ''}${s.title || (s.firstPrompt && promptPreview(s.firstPrompt)) || s.sessionId.slice(0, 8)}`,
       description: [relativeTime(s.mtime), s.model ? shortModel(s.model) : '', s.gitBranch, s.turns ? `${s.turns} turn${s.turns === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · '),
-      detail: `${scope ? '' : tildify(s.cwd, machine.entry.snapshot.host.home) + '  ·  '}${s.lastPrompt && s.lastPrompt !== s.firstPrompt ? s.lastPrompt : s.sessionId}`,
+      detail: `${scope ? '' : tildify(s.cwd, machine.entry.snapshot.host.home) + '  ·  '}${s.lastPrompt && s.lastPrompt !== s.firstPrompt ? promptPreview(s.lastPrompt) : s.sessionId}`,
       s,
     }));
     const pick = await vscode.window.showQuickPick(items, { title: `Resume a session on ${machine.name}`, placeHolder: 'Newest first. Type to filter by title, prompt, branch or model.', matchOnDescription: true, matchOnDetail: true, ignoreFocusOut: true });

@@ -4,6 +4,7 @@
  * the store while it is on top; the rows it lists are patched in place (ui.ts).
  */
 
+import { promptPreview } from '../core/vineyardMessage.ts';
 import { reopenHeadline } from '../core/reopen.ts';
 import type { Agent, Snapshot, Usage } from '../core/model.ts';
 import { isBusy, needsAttention } from '../core/model.ts';
@@ -623,7 +624,7 @@ export class AgentScreen extends Screen {
         key: 'prompt',
         header: 'Last prompt',
         block: this.prompt.set(a.lastPrompt, (el) => {
-          el.append(h('div', 'quote', a.lastPrompt!.slice(0, 600)));
+          el.append(h('div', 'quote', promptPreview(a.lastPrompt!).slice(0, 600)));
         }),
       });
     }
@@ -778,7 +779,7 @@ export class HistoryScreen extends Screen {
           tint: live.has(s.sessionId) ? 'var(--green)' : 'var(--gray)',
           title: s.title || s.firstPrompt || s.sessionId.slice(0, 8),
           sub: compact<string>([relativeTime(s.mtime), s.model && shortModel(s.model), s.gitBranch, s.turns && `${s.turns} turn${s.turns === 1 ? '' : 's'}`]).join(' · '),
-          note: `${this.cwd ? '' : tildify(s.cwd, home) + ' · '}${s.lastPrompt && s.lastPrompt !== s.firstPrompt ? s.lastPrompt : s.sessionId}`,
+          note: `${this.cwd ? '' : tildify(s.cwd, home) + ' · '}${s.lastPrompt && s.lastPrompt !== s.firstPrompt ? promptPreview(s.lastPrompt) : s.sessionId}`,
           onTap: () => this.ctx.flows.run(this.ctx.flows.resumePast(m, s)),
         })),
       });
