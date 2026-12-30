@@ -100,6 +100,15 @@ func (n *Node) considerPeer(peerID, version, goos, goarch string) {
 	go n.pushUpgrade(peerID, version, goos+"-"+goarch, bin)
 }
 
+// considerStored is considerPeer for a peer whose snapshot we just took in. Every snapshot message
+// counts, deltas too: that is what starts the retry after a failed push, and what finds a build that
+// was put in the store after the peer connected.
+func (n *Node) considerStored(peerID string) {
+	if e, ok := n.entry(peerID); ok {
+		n.considerPeer(peerID, e.Snapshot.DaemonVersion, e.Snapshot.Host.OS, e.Snapshot.Host.Arch)
+	}
+}
+
 // distributeAll re-examines every peer we currently have a snapshot for (after the store gained a new
 // platform binary).
 func (n *Node) distributeAll() {

@@ -1696,15 +1696,14 @@ func (n *Node) dispatch(l *link, b []byte) {
 			return
 		}
 		n.handleSnapFull(l, m)
-		if e, ok := n.entry(l.peerID); ok {
-			n.considerPeer(l.peerID, e.Snapshot.DaemonVersion, e.Snapshot.Host.OS, e.Snapshot.Host.Arch)
-		}
+		n.considerStored(l.peerID)
 	case "snapd":
 		var m protocol.SnapDelta
 		if json.Unmarshal(b, &m) != nil || l.role != "peer" {
 			return
 		}
 		n.handleSnapDelta(l, m)
+		n.considerStored(l.peerID) // a healthy link may send no other whole snapshot for days
 	case "resync":
 		var m protocol.Resync
 		if json.Unmarshal(b, &m) == nil {
