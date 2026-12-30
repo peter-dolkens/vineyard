@@ -533,6 +533,11 @@ and every tool is off until a fleet setting turns it on.
     Slash commands get the same care (`src/core/localCommand.ts`): `/model` and `/effort` become a
     slim note of what changed, other commands Claude Code ran itself a one-line note with their
     output, and a skill opens a turn like any prompt.
+    What Claude Code writes in the user's place is parsed in `src/core/notices.ts`. A background task's
+    notification, a subagent's report and an interruption are one-line notes in the current turn; the
+    first two open to the details, and a report and its "finished" notification share a note. A
+    scheduled prompt and the summary after a compaction open a turn headed by a grey block. Skill text,
+    image notes and reminders meant only for the model stay hidden.
   * **Awaited.** `await_agent {timeout}` blocks until the same thing, for a step that needs the answer
     before going on; a reply it returns is not pushed as well.
   * **Status, not just text.** A reply says `done`, `question` (the target asked an AskUserQuestion),
