@@ -180,6 +180,34 @@ func TestDistributionStaysQuiet(t *testing.T) {
 	}
 }
 
+// A build stored after the peer connected goes out on the peer's next delta: whole snapshots are too
+// rare to wait for.
+func TestDeltaStartsPush(t *testing.T) {
+	n := newTestNode(t, "zebra")
+	n.opts.Version = "9.9.9"
+	l, far := connectFakePeer(t, n, "apple")
+	_, first := fakePeer(t, far, "9.9.8")
+	n.mu.Lock()
+	n.store["apple"] = model.FleetEntry{Online: true, Snapshot: model.Snapshot{MachineID: "apple", DaemonVersion: "9.9.8", Host: model.HostInfo{OS: "plan9", Arch: "mips"}}}
+	n.mu.Unlock()
+	dest := service.DistBinary("9.9.9", "plan9", "mips")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, fakeBinary(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	n.dispatch(l, []byte(`{"t":"snapd","src":"apple"}`))
+	select {
+	case a := <-first:
+		if a.Version != "9.9.9" {
+			t.Fatalf("first chunk: %+v", a)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("a delta from an outdated peer did not start the push")
+	}
+}
+
 // A request this daemon originates is answered through its channel, and fails cleanly when the link
 // drops or the peer never answers.
 func TestOriginatedRequestLifecycle(t *testing.T) {
