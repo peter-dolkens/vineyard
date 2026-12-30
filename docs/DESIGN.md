@@ -329,7 +329,7 @@ tail -f ~/.vineyard/vineyardd.log
 | `req descendants {machineId}` | viewer→daemon | machines whose chain runs through that machine's key |
 | `rekey {keys}` | pre-0.3.23 peer→peer | a shared key set; ignored from 0.3.23 |
 | `ping` / `pong` | outbound side pings | liveness, 30 s |
-| `fleet`, `update`, `peerstatus` | daemon→viewer | aggregated view for VS Code |
+| `fleet`, `update`, `peerstatus` | daemon→viewer | aggregated view for VS Code and the web app; a viewer whose hello lists `snapd1` gets `snapf`/`snapd` in place of `update` |
 | `req {id, target, op, args}` / `res` | viewer→daemon→peer | `transcript` (tail or from a byte offset), `send`, `spawn`, `takeover` (end an observed session's process, wait for it to exit, resume it as a managed child; a pending AskUserQuestion is carried over as a `recovered` pending request whose answer goes in as a prompt), `respond`, `interrupt`, `stop`, `stoptask` (one background command or subagent of a managed session, via Claude Code's `stop_task`), `backgroundtask` (move one running foreground tool call of a managed session to the background, via `background_tasks {tool_use_id}`), `configure` (model / effort / permission mode of a managed session, via Claude Code's `set_model`, `apply_flag_settings`, `set_permission_mode` control requests; the reply carries the machine's Claude Code settings defaults, which the extension stores with the choice, and a later `spawn` given those as `basis` drops any remembered choice whose default has since changed; the daemon itself sends `get_context_usage` after the handshake, a model switch and a compaction), `login` (relay `claude auth login`: start → URL, code → result), `rename` (custom session title), `wake` (Wake-on-LAN + sleep-proxy nudge for a peer), `sessions` (past transcripts for a workspace or machine), `kill` (terminate an observed session's process), `probe`, `addpeer`, `removepeer`, `invite`, `upgrade` (chunked daemon binary, see *Staying up to date*), `version`, `webapp` / `webpair` / `webdevices` / `webrevoke` (see *The web app*), `agenttools {tools, at}`, `hascap {names}`, `agenthops {sessionId}`, `putfile`, and `origin` on `send` / `spawn` (see *Agent tools*) |
 | `join {token, machineId, listen, publicKey}` / `joined {cert, chain, peers}` | joiner→inviter (no client cert) | one-shot enrolment while an invite is active: the roots and the joiner's certificate chain |
 | `tunnel` / `tunnel-in` / `tunnel-callback` / `tunnel-accept`, `tunnel-ok` / `tunnel-fail` | requester→relay→target | one-hop relay setup; first line of a fresh connection (callback travels on an existing link) |
@@ -368,8 +368,19 @@ is embedded in the binary, built from `src/web` by esbuild into `daemon/internal
   link 15 s after the last stream ends; the daemon then applies its own 30 s grace. Both the server and
   VS Code ping the daemon every 30 s over loopback, inside its 95 s idle limit.
 * **Endpoints.** `GET /api/events` is a server-sent event stream: a `state` message (how the server's
-  daemon link stands), then `fleet`, `update` and `peerstatus` exactly as the daemon sends them, with a
-  comment line every 20 s. A new browser gets the cached fleet at once. `POST /api/req {target, op,
+  daemon link stands), then the fleet and what changes in it, with a comment line every 20 s. A new
+  browser gets the cached fleet at once. The page asks for `?deltas=1`: `fleet` then carries each
+  machine as a `snapf` message under `streams`, and changes come as `snapd` deltas (or `snapf`, after a
+  source restarts), the same messages the mesh uses (`daemon/internal/snapsync`). A page loaded before
+  an upgrade does not ask, and gets whole `fleet` and `update` messages. The bridge verifies the
+  daemon's stream and keeps one state per machine, which is what every such page holds.
+  `src/core/snapsync.ts` applies them in the page, and in VS Code. A delta that does not fit its base,
+  or a digest that does not match (checked for every whole snapshot, and for deltas at most every
+  30 s), makes the page reopen the stream with `&resync=<reason>`, which the server logs; VS Code sends
+  the daemon a `resync` instead. The stream, API answers and app files are gzipped. For a machine with
+  25 sessions, opening the app costs 43 KB instead of 2.15 MB and a change about 100 bytes instead of
+  2.15 MB. `test/fixtures/snapsync.json` is a stream recorded by the Go tests that the TypeScript tests
+  replay, so the two implementations cannot drift apart unnoticed. `POST /api/req {target, op,
   args, timeoutMs}` relays one `req` and returns its `res`, for an allowlist of ops (`allowedOps` in
   `server.go`): `upgrade`, `stage`, `dist`, `rotatekey`, `addpeer`, `invite`, `certify` and the
   `web*` ops are refused. `/api/log` (the local daemon's log), `POST /api/restart`,

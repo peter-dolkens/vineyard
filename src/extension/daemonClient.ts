@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import type { FleetEntry, PeerStatus } from '../core/model.ts';
+import { OutOfSync, SNAP_CAP, SnapStreams, type SnapDelta, type SnapFull } from '../core/snapsync.ts';
 
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7734;
@@ -20,6 +21,8 @@ export const FLEET_SERVER_NAME = 'vineyard';
  * and every re-attach made the daemon retry its relayed peers' direct paths.
  */
 const VIEWER_PING_MS = 30_000;
+/** How long to wait for the whole snapshot a resync asked for before asking again. */
+const RESYNC_RETRY_MS = 10_000;
 
 export interface PeerAddr {
   machineId: string;
@@ -110,6 +113,10 @@ export class DaemonClient implements vscode.Disposable {
   private stopped = false;
   private pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>();
 
+  /** Snapshot streams of the current connection, and the machines a whole snapshot was asked for. */
+  private streams = new SnapStreams();
+  private awaiting = new Map<string, number>();
+
   state: DaemonConnState = 'no-config';
   config: LocalDaemonConfig | undefined;
   lastError: string | undefined;
@@ -172,6 +179,9 @@ export class DaemonClient implements vscode.Disposable {
     socket.on('secureConnect', () => {
       this.backoffMs = 1000;
       this.lastError = undefined;
+      this.buffer = '';
+      this.streams.reset();
+      this.awaiting.clear();
       this.send({
         t: 'hello',
         role: 'viewer',
@@ -179,6 +189,7 @@ export class DaemonClient implements vscode.Disposable {
         name: `VS Code on ${cfg.name}`,
         version: 'ext',
         protocol: PROTOCOL_VERSION,
+        caps: [SNAP_CAP], // older daemons ignore it and keep sending whole snapshots
       });
       this.setState('connected');
       this.log.appendLine(`connected to local daemon on :${cfg.port}`);
@@ -242,6 +253,10 @@ export class DaemonClient implements vscode.Disposable {
       case 'update':
         this._onUpdate.fire((msg as { entry: FleetEntry }).entry);
         break;
+      case 'snapf':
+      case 'snapd':
+        this.onStream(msg as unknown as SnapFull | SnapDelta);
+        break;
       case 'peerstatus':
         this._onPeerStatus.fire((msg as { peers: PeerStatus[] }).peers);
         break;
@@ -261,6 +276,31 @@ export class DaemonClient implements vscode.Disposable {
       default:
         break;
     }
+  }
+
+  /** One message of a machine's snapshot stream; one that does not fit asks for the machine whole. */
+  private onStream(m: SnapFull | SnapDelta): void {
+    const asked = this.awaiting.get(m.src);
+    if (m.t === 'snapd' && asked !== undefined) {
+      if (Date.now() - asked >= RESYNC_RETRY_MS) this.askWhole(m.src, 'still waiting for the full snapshot asked for');
+      return;
+    }
+    let entry: FleetEntry;
+    try {
+      entry = m.t === 'snapf' ? this.streams.full(m) : this.streams.delta(m);
+    } catch (e) {
+      if (!(e instanceof OutOfSync)) throw e;
+      if (asked === undefined || Date.now() - asked >= RESYNC_RETRY_MS) this.askWhole(m.src, e.reason);
+      return;
+    }
+    this.awaiting.delete(m.src);
+    this._onUpdate.fire(entry);
+  }
+
+  private askWhole(src: string, reason: string): void {
+    this.awaiting.set(src, Date.now());
+    this.log.appendLine(`snapshot resync: asking for a full snapshot of ${src}: ${reason}`);
+    this.send({ t: 'resync', src, reason });
   }
 
   private send(v: unknown): void {

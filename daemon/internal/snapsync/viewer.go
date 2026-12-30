@@ -73,6 +73,13 @@ func (v *Viewer) Handle(t string, line []byte) (*model.FleetEntry, *protocol.Res
 	return nil, nil
 }
 
+// State is the state held of a machine, nil if none. States are never modified.
+func (v *Viewer) State(src string) *State {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.streams[src]
+}
+
 func (v *Viewer) resyncLocked(src, reason string) *protocol.Resync {
 	if at, ok := v.awaiting[src]; ok && time.Since(at) < RetryAfter {
 		return nil
