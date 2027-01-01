@@ -249,6 +249,19 @@ export interface ReopenOffer {
   sessions: ReopenSession[];
 }
 
+/**
+ * Two sessions messaging each other, `a` before `b` alphabetically (`a` is '' for b starting sessions).
+ * `messages` counts those without a person, rounded down to 30, 60, 120, …; `until` is when a pause ends.
+ */
+export interface AgentExchange {
+  a: string;
+  b: string;
+  messages?: number;
+  since?: number;
+  state?: 'paused' | 'stopped' | 'muted';
+  until?: number;
+}
+
 export interface ReopenSession {
   sessionId: string;
   cwd: string;
@@ -341,6 +354,8 @@ export interface Snapshot {
   uplink?: string;
   listen?: string;
   reopen?: ReopenOffer;
+  /** Long, paused, stopped and muted exchanges between its sessions and other agents. */
+  exchanges?: AgentExchange[];
   hasClaude: boolean;
   /** Newest account-limit report from any managed session on the machine; limits are per account. */
   usage?: Usage;

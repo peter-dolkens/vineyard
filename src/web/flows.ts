@@ -8,6 +8,7 @@ import { agentLabel, basename, tildify } from '../core/format.ts';
 import { ACCOUNT_TYPES, accountDetail, accountExpired, accountTitle, type AccountsReply, type ClaudeAccount } from '../core/accounts.ts';
 import { spawnChoices, type SettingsDefaults } from '../extension/sessionPrefs.ts';
 import { reopenHeadline } from '../core/reopen.ts';
+import { EXCHANGE_ACTIONS, answerExchange, exchangeActions, exchangeSessions, exchangeStatus, exchangeTitle, type Exchange } from '../core/exchanges.ts';
 import type { Api, ServerInfo } from './api.ts';
 import type { FleetStore, MachineView } from './store.ts';
 import { R } from './routes.ts';
@@ -157,6 +158,30 @@ export class Flows {
     const failed = Object.values(res.failed ?? {});
     if (failed.length) throw new Error(`${failed.length} of ${sessionIds.length} sessions could not be resumed: ${failed[0]}`);
     if (sessionIds.length) toast(`Resumed ${res.resumed.length} session${res.resumed.length === 1 ? '' : 's'} on ${m.name}.`, 'info');
+  }
+
+  /** What to do about two agents that keep messaging each other. */
+  exchange(x: Exchange): void {
+    const all = this.store.allMachines();
+    const detail = { stop: 'Refuse their messages until you allow them', mute: 'Let them carry on, and say nothing for 30 days', allow: 'Let them carry on' };
+    actionSheet(
+      exchangeTitle(all, x),
+      [
+        ...exchangeSessions(all, x).map((s) => ({ label: `Open “${agentLabel(s.agent)}”`, run: () => this.openChat(s.machine, s.agent) })),
+        ...exchangeActions(x).map((action) => ({
+          label: EXCHANGE_ACTIONS[action],
+          detail: detail[action],
+          destructive: action === 'stop',
+          run: () =>
+            this.run(
+              answerExchange((id, args) => this.api.request('agentpair', id, args, 15_000), this.store.allMachines(), x, action).then((partly) => {
+                if (partly) toast(partly, 'error');
+              }),
+            ),
+        })),
+      ],
+      exchangeStatus(x),
+    );
   }
 
   async reopenAll(m: MachineView): Promise<void> {

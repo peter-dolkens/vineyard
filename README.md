@@ -139,7 +139,8 @@ The sessions Vineyard starts can be given tools that see and use the fleet, each
   back in your agent's own conversation when that turn ends. Messages are marked as coming from an
   agent, a machine accepts them only while its own setting is on, and
   permission prompts on the far side are still yours to answer. Agents may talk for as long as the
-  work takes; only a runaway (over 30 messages a minute between two sessions) is paused. To cap the
+  work takes. Vineyard tells you when two of them reach 30 messages without you, and you can stop or
+  mute the pair; a runaway (over 30 messages a minute) is paused by itself. To cap the
   length of a chain instead, turn on **`limitHops`** and set **`maxHops`** (5 by default).
 * **`sendFiles`**: send a file to a live session on any machine. It lands in
   `~/.vineyard/received/<session>/` there, never in the workspace, and the session is told where.

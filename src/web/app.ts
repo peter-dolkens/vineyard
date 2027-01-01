@@ -5,6 +5,7 @@
  */
 
 import './app.css';
+import { exchangeNotice, exchangesOf, noticeDue, type Noticed } from '../core/exchanges.ts';
 import { needsAttention } from '../core/model.ts';
 import { agentLabel } from '../core/format.ts';
 import { Api, type ServerInfo } from './api.ts';
@@ -279,6 +280,21 @@ store.onTransition(({ machine, previous, current }) => {
   if (currentRoute() === R.chat(current.id)) return; // already looking at it
   const what = current.state === 'question' ? 'has a question' : 'needs permission';
   toast(`${machine.name}: ${agentLabel(current)} ${what}`, 'attention', () => ctx.flows.openChat(machine, current));
+});
+
+// Agents that keep messaging each other without you. What was already going on when the app opened is on
+// the home screen; only news gets a banner.
+const exchangesNoticed = new Map<string, Noticed>();
+let exchangesSeeded = false;
+store.onChange(() => {
+  if (!store.loaded) return;
+  for (const x of exchangesOf(store.allMachines())) {
+    const due = noticeDue(x, exchangesNoticed.get(x.key));
+    if (!due) continue;
+    exchangesNoticed.set(x.key, due);
+    if (exchangesSeeded && settings().notifyAttention) toast(exchangeNotice(store.allMachines(), x), 'attention', () => ctx.flows.exchange(x));
+  }
+  exchangesSeeded = true;
 });
 
 api.onMessage((m) => store.apply(m));

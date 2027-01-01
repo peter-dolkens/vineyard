@@ -102,6 +102,9 @@ func (n *Node) acceptAgentOrigin(o *protocol.AgentOrigin, target, text string) (
 	if err := n.checkOrigin(model.AgentToolDrive, "drive its sessions", "driveAgents", o); err != nil {
 		return "", err
 	}
+	if err := n.checkPair(o.Session, target); err != nil {
+		return "", err
+	}
 	if err := n.checkAgentRate(o, target, time.Now()); err != nil {
 		return "", err
 	}
@@ -174,9 +177,10 @@ func (n *Node) checkAgentRate(o *protocol.AgentOrigin, target string, now time.T
 			return nil
 		}
 		r.pausedUntil, r.recent = now.Add(agentPause), nil
+		n.kickCollector() // viewers tell the user
 		n.logf("paused agent messages from %s/%s to %q for %s: over %d within %s", o.Machine, o.Session, target, agentPause, agentBurst, agentBurstWindow)
 	}
-	return fmt.Errorf("refused: more than %d messages in a minute from this session looks like a runaway loop, so %s has paused them for another %s; do not retry, tell your user",
+	return fmt.Errorf("refused: more than %d messages in a minute from this session looks like a runaway loop, so %s has paused them for another %s and told the user; do not retry",
 		agentBurst, n.cfg.Name, r.pausedUntil.Sub(now).Round(time.Second))
 }
 
@@ -187,8 +191,9 @@ func (n *Node) notePrompt(sessionID, text string, o *protocol.AgentOrigin) {
 	switch {
 	case o != nil:
 		n.noteAgentHops(sessionID, o.Hops)
+		n.noteExchange(o.Session, sessionID, time.Now())
 	case !strings.HasPrefix(text, protocol.AgentReplyTag+" "):
-		n.noteAgentHops(sessionID, 0)
+		n.personPrompted(sessionID)
 	}
 }
 

@@ -556,11 +556,19 @@ and every tool is off until a fleet setting turns it on.
     The receiving daemon only refuses a rate no real exchange reaches: over 30 messages in a minute
     from one session to another (or 30 sessions started by one) pauses that pair for 10 minutes. A file
     counts once.
+  * **The user is told instead** (`mesh/exchanges.go`). Each daemon counts the agent messages its
+    sessions receive per pair of sessions, since a person last prompted either on that machine and
+    until a day's silence. From 30 the pair is in the snapshot's `exchanges`, counted in doublings
+    (30, 60, 120, ...) so a long exchange adds next to nothing to the mesh. VS Code and the web app merge
+    the two machines' reports (`src/core/exchanges.ts`), say so once per doubling, and send the answer
+    to both machines: `req agentpair {a, b, action}`. `stop` refuses messages between the pair until
+    `allow`, `mute` keeps quiet about it for 30 days; both are kept in config.json (`agentPairs`).
+    Delivered replies are not counted: each belongs to a message that was.
   * **On: a hop limit** of `maxHops` (5 by default), sent as `hopLimit` (0 is off). Each daemon keeps
     the hops that brought its sessions their latest agent message (`req agenthops`), a message a session
     sends on carries one more, and the receiver refuses one past its limit. A person's prompt, or answer to a
     question or permission prompt, sets the session back to 0; a delivered reply does not, or a loop could run on replies.
-  * Daemons up to 0.3.46 know neither, and always refuse a fourth hop.
+  * Daemons up to 0.3.47 know neither, and always refuse a fourth hop.
 
 * **Sending a file.** `send_file {machine, session_id, path, message}` reads one local file (up to
   256 MB) and sends it to the session's machine in 512 KB chunks (`req putfile {id, sessionId, name,

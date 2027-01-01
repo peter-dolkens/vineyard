@@ -11,6 +11,7 @@ import { TRANSCRIPT_SCHEME, TranscriptProvider, transcriptUri } from './transcri
 import { Setup } from './setup.ts';
 import { ChatPanels } from './chatPanel.ts';
 import { ReopenPrompt } from './reopen.ts';
+import { ExchangeNotices } from './exchanges.ts';
 import { SessionPrefStore, spawnChoices, type SettingsDefaults } from './sessionPrefs.ts';
 import { Updater } from './updater.ts';
 import { WebAppSync } from './webApp.ts';
@@ -37,11 +38,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const chats = new ChatPanels(context, fleet, log, sessionPrefs);
   const notifier = new Notifier(fleet, (id) => chats.isActive(id));
   const reopen = new ReopenPrompt(context, fleet);
+  const exchanges = new ExchangeNotices(context, fleet);
   const updater = new Updater(context, client, fleet, setup, log);
   const webApp = new WebAppSync(context, fleet, log);
   const agentTools = new AgentToolsSync(context, fleet, log);
 
-  context.subscriptions.push(log, client, fleet, view, statusBar, notifier, reopen, chats, updater, webApp, agentTools, vscode.workspace.registerTextDocumentContentProvider(TRANSCRIPT_SCHEME, transcripts));
+  context.subscriptions.push(log, client, fleet, view, statusBar, notifier, reopen, exchanges, chats, updater, webApp, agentTools, vscode.workspace.registerTextDocumentContentProvider(TRANSCRIPT_SCHEME, transcripts));
 
   const describe = (state: DaemonConnState) => {
     const s = fleet.summary();
@@ -372,6 +374,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     await reopen.choose(machine);
   });
+
+  cmd('vineyard.agentExchanges', () => exchanges.list());
 
   cmd('vineyard.resumeFromHistory', async (node?: Node) => {
     const machine = node?.machine ?? (await machineOf(undefined));

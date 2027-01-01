@@ -480,6 +480,14 @@ type HasCapArgs struct {
 	Names []string `json:"names"`
 }
 
+// AgentPairArgs is the user's answer to two sessions messaging each other ("agentpair"): "stop"
+// refuses their messages until "allow", "mute" stops mentioning them.
+type AgentPairArgs struct {
+	A      string `json:"a"`
+	B      string `json:"b"`
+	Action string `json:"action"`
+}
+
 // AgentHopsArgs asks how many agent-to-agent hops brought the latest message into a session
 // ("agenthops"), so a message it sends on carries one more.
 type AgentHopsArgs struct {

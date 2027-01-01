@@ -226,6 +226,8 @@ type Node struct {
 	agentHops map[string]int
 	// agentRates is, per sending machine, session and target session, its latest messages (agenttools.go).
 	agentRates map[[3]string]*agentRate
+	// exchanges counts the agent messages between two sessions since a person prompted either (exchanges.go).
+	exchanges map[[2]string]*exchange
 	// puts are files being sent to this machine's sessions (files.go).
 	puts putFiles
 	// sweeper clears out old fetched transcripts and received files (package retention).
@@ -1553,6 +1555,7 @@ func (n *Node) collectSelf(force bool) {
 		snap.WebApp = &st
 	}
 	snap.Reopen = n.reopenOffer(snap.Agents)
+	snap.Exchanges = n.exchangesReport(snap.Agents, time.Now())
 	snap.Epoch = n.epoch
 	canon := canonical(snap)
 
@@ -2022,7 +2025,7 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 		if err := n.opts.Managed.Respond(a.SessionID, a.RequestID, a.Response); err != nil {
 			return nil, err
 		}
-		n.noteAgentHops(a.SessionID, 0) // only a person answers a question or permission prompt
+		n.personPrompted(a.SessionID) // only a person answers a question or permission prompt
 		n.kickCollector()
 		return json.RawMessage(`{"ok":true}`), nil
 	case "interrupt", "stop":
@@ -2388,6 +2391,12 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			return nil, err
 		}
 		return n.putFile(a)
+	case "agentpair":
+		var a protocol.AgentPairArgs
+		if err := json.Unmarshal(r.Args, &a); err != nil {
+			return nil, err
+		}
+		return n.handleAgentPair(a)
 	case "agenthops":
 		var a protocol.AgentHopsArgs
 		if err := json.Unmarshal(r.Args, &a); err != nil {

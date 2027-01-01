@@ -113,6 +113,9 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 		if err := n.checkOrigin(model.AgentToolFiles, "send files to its sessions", "sendFiles", a.Origin); err != nil {
 			return nil, err
 		}
+		if err := n.checkPair(a.Origin.Session, a.SessionID); err != nil {
+			return nil, err
+		}
 		if a.Offset == 0 { // a file counts once, not once per chunk
 			if err := n.checkAgentRate(a.Origin, a.SessionID, time.Now()); err != nil {
 				return nil, err
@@ -256,9 +259,7 @@ func (n *Node) deliverText(sessionID, text string, o *protocol.AgentOrigin) erro
 	} else if _, err := claude.SendToSession(n.opts.ClaudeDir, sessionID, text); err != nil {
 		return err
 	}
-	if o != nil {
-		n.noteAgentHops(sessionID, o.Hops)
-	}
+	n.notePrompt(sessionID, text, o)
 	n.kickCollector()
 	return nil
 }

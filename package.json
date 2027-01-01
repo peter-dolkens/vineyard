@@ -251,6 +251,11 @@
         "category": "Vineyard"
       },
       {
+        "command": "vineyard.agentExchanges",
+        "title": "Show Agents Talking to Each Other…",
+        "category": "Vineyard"
+      },
+      {
         "command": "vineyard.resumeFromHistory",
         "title": "Resume a Past Session…",
         "category": "Vineyard",
@@ -640,6 +645,11 @@
           "default": false,
           "description": "Pop a notification when a working agent goes idle. Sessions on this machine that Vineyard did not start, and agents whose chat pane is the active tab, are skipped, as for vineyard.notify.attention."
         },
+        "vineyard.notify.longExchanges": {
+          "type": "boolean",
+          "default": true,
+          "description": "Pop a notification when two agents have sent each other 30 messages since you last wrote to either (and again each time that doubles), or when a runaway exchange is paused. It offers to stop or mute them."
+        },
         "vineyard.statusBar.enabled": {
           "type": "boolean",
           "default": true,
@@ -794,7 +804,7 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "markdownDescription": "**Limit how far agents can pass messages on.** Off (the default): agents may message each other for as long as the work takes, and only a runaway is stopped: more than 30 messages in a minute from one session to another pauses that pair for 10 minutes. On: a chain of agents messaging agents is refused after `#vineyard.agentTools.maxHops#` hops, counted from the last time you prompted or answered the session. Fleet-wide; machines on 0.3.46 or older always stop at 3 hops."
+          "markdownDescription": "**Limit how far agents can pass messages on.** Off (the default): agents may message each other for as long as the work takes, and only a runaway is stopped: more than 30 messages in a minute from one session to another pauses that pair for 10 minutes. You are told when an exchange runs long (`#vineyard.notify.longExchanges#`) and can stop it. On: a chain of agents messaging agents is refused after `#vineyard.agentTools.maxHops#` hops, counted from the last time you prompted or answered the session. Fleet-wide; machines on 0.3.47 or older always stop at 3 hops."
         },
         "vineyard.agentTools.maxHops": {
           "type": "integer",
