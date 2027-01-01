@@ -1,7 +1,7 @@
 /**
  * The Vineyard web app: the fleet on a phone, served by `vineyardd web` next to a daemon. The tree
- * of the VS Code view becomes a stack of screens (screens.ts) with iOS-style pushes and pops, an edge
- * swipe to go back when installed on the home screen, and the chat the extension uses (chatHost.ts).
+ * of the VS Code view becomes a stack of screens (screens.ts) with iOS-style pushes and pops, and the
+ * chat the extension uses (chatHost.ts). The edge swipe back is the browser's own.
  */
 
 import './app.css';
@@ -28,12 +28,15 @@ document.addEventListener('touchstart', () => undefined, { passive: true }); // 
 const api = new Api();
 const store = new FleetStore();
 let info: ServerInfo | undefined;
-const standalone = matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true;
 
 // ---- router -------------------------------------------------------------------------------------
 
 const stack: Screen[] = [];
-/** Set when the app itself went back, so the pop animates; Safari's own swipe-back has animated already. */
+/**
+ * Set when the app's own back button went back, so the pop animates. iOS's edge swipe has animated
+ * already, in Safari and in the home-screen app alike; it needs no swipe handler here, and one would
+ * go back a second time for the same swipe.
+ */
 let expectPop = false;
 
 const currentRoute = () => decodeHash(location.hash);
@@ -92,7 +95,7 @@ function show(route: string): void {
   if (top?.route === route) return;
   const idx = stack.findIndex((s) => s.route === route);
   if (idx >= 0) {
-    pop(stack.length - 1 - idx, expectPop || standalone);
+    pop(stack.length - 1 - idx, expectPop);
   } else {
     push(build(route), !!top);
   }
@@ -158,70 +161,6 @@ function pop(count: number, animate: boolean): void {
 }
 
 window.addEventListener('hashchange', () => show(currentRoute()));
-
-// ---- edge swipe back (home-screen app only; Safari has its own) --------------------------------
-
-if (standalone) {
-  let startX = 0;
-  let startY = 0;
-  let dx = 0;
-  let tracking = false;
-  let decided = false;
-  stackEl.addEventListener(
-    'touchstart',
-    (e) => {
-      const t = e.touches[0]!;
-      tracking = stack.length > 0 && t.clientX < 22 && (stack.length > 1 || stack[0]!.route !== '/');
-      decided = false;
-      startX = t.clientX;
-      startY = t.clientY;
-      dx = 0;
-    },
-    { passive: true },
-  );
-  stackEl.addEventListener(
-    'touchmove',
-    (e) => {
-      if (!tracking) return;
-      const t = e.touches[0]!;
-      dx = Math.max(0, t.clientX - startX);
-      if (!decided) {
-        if (Math.abs(t.clientY - startY) > 12 && Math.abs(t.clientY - startY) > dx) {
-          tracking = false;
-          return;
-        }
-        if (dx < 8) return;
-        decided = true;
-      }
-      const top = stack[stack.length - 1]!;
-      const under = stack[stack.length - 2];
-      top.el.classList.add('dragging');
-      top.el.style.transform = `translateX(${dx}px)`;
-      if (under) {
-        under.el.hidden = false;
-        under.el.classList.add('dragging');
-        under.el.style.transform = `translateX(${-28 + (dx / innerWidth) * 28}%)`;
-      }
-    },
-    { passive: true },
-  );
-  stackEl.addEventListener('touchend', () => {
-    if (!tracking || !decided) return;
-    tracking = false;
-    const top = stack[stack.length - 1]!;
-    const under = stack[stack.length - 2];
-    for (const s of [top, under]) {
-      if (!s) continue;
-      s.el.classList.remove('dragging');
-      s.el.style.transform = '';
-    }
-    if (dx > innerWidth * 0.33) back();
-    else if (under) {
-      under.el.classList.add('under');
-      setTimeout(() => stack[stack.length - 1] === top && (under.el.hidden = true), 360);
-    }
-  });
-}
 
 // ---- viewport: follow the keyboard, hand safe-area insets to the chat frame --------------------
 
