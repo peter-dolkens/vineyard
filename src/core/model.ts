@@ -356,6 +356,8 @@ export interface Snapshot {
 export interface AgentToolsStatus {
   tools: string[];
   at?: number;
+  /** Most hops a chain of agents may make, 0 for no limit; missing when never chosen (or an older daemon). */
+  hopLimit?: number;
 }
 
 /**

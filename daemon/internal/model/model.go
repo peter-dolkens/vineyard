@@ -365,9 +365,20 @@ const (
 )
 
 // AgentToolsStatus: Tools is the list in force (model.AgentTool*), At when it was chosen (Unix ms).
+// HopLimit is how many hops a chain of agents prompting agents may make, 0 for no limit; left out
+// while nobody has chosen, which is no limit too.
 type AgentToolsStatus struct {
-	Tools []string `json:"tools"`
-	At    int64    `json:"at,omitempty"`
+	Tools    []string `json:"tools"`
+	At       int64    `json:"at,omitempty"`
+	HopLimit *int     `json:"hopLimit,omitempty"`
+}
+
+// HopLimitOrZero is the hop limit in force, 0 for none.
+func (s AgentToolsStatus) HopLimitOrZero() int {
+	if s.HopLimit == nil {
+		return 0
+	}
+	return *s.HopLimit
 }
 
 // WebAppStatus: Listen is where it is meant to serve ("" = off), URLs where it answers while running,

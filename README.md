@@ -137,8 +137,10 @@ The sessions Vineyard starts can be given tools that see and use the fleet, each
   gets back the path and a condensed Markdown copy, not the whole transcript in its context.
 * **`driveAgents`**: start an agent on another machine or message a running one, and get its reply
   back in your agent's own conversation when that turn ends. Messages are marked as coming from an
-  agent, chains stop at 3 hops, a machine accepts them only while its own setting is on, and
-  permission prompts on the far side are still yours to answer.
+  agent, a machine accepts them only while its own setting is on, and
+  permission prompts on the far side are still yours to answer. Agents may talk for as long as the
+  work takes; only a runaway (over 30 messages a minute between two sessions) is paused. To cap the
+  length of a chain instead, turn on **`limitHops`** and set **`maxHops`** (5 by default).
 * **`sendFiles`**: send a file to a live session on any machine. It lands in
   `~/.vineyard/received/<session>/` there, never in the workspace, and the session is told where.
 

@@ -113,6 +113,11 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 		if err := n.checkOrigin(model.AgentToolFiles, "send files to its sessions", "sendFiles", a.Origin); err != nil {
 			return nil, err
 		}
+		if a.Offset == 0 { // a file counts once, not once per chunk
+			if err := n.checkAgentRate(a.Origin, a.SessionID, time.Now()); err != nil {
+				return nil, err
+			}
+		}
 	}
 	data, err := base64.StdEncoding.DecodeString(a.Data)
 	if err != nil {

@@ -788,7 +788,21 @@
           "type": "boolean",
           "default": false,
           "scope": "application",
-          "markdownDescription": "**Agent tool: start and message agents on other machines.** Sessions Vineyard starts get `start_agent`, `message_agent` and `await_agent`: an agent can hand work to an agent on any machine and gets its reply back in its own conversation. A machine accepts this only while the setting is on there too. Messages are marked as coming from an agent, chains are limited to 3 hops, the two sending tools ask permission in the usual way, and permission prompts on the other machine stay yours to answer. Fleet-wide. Off by default. Applies to sessions started or resumed after the first tool is turned on; once one is on, running sessions see changes straight away."
+          "markdownDescription": "**Agent tool: start and message agents on other machines.** Sessions Vineyard starts get `start_agent`, `message_agent` and `await_agent`: an agent can hand work to an agent on any machine and gets its reply back in its own conversation. A machine accepts this only while the setting is on there too. Messages are marked as coming from an agent, chains can be limited with `#vineyard.agentTools.limitHops#`, the two sending tools ask permission in the usual way, and permission prompts on the other machine stay yours to answer. Fleet-wide. Off by default. Applies to sessions started or resumed after the first tool is turned on; once one is on, running sessions see changes straight away."
+        },
+        "vineyard.agentTools.limitHops": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "**Limit how far agents can pass messages on.** Off (the default): agents may message each other for as long as the work takes, and only a runaway is stopped: more than 30 messages in a minute from one session to another pauses that pair for 10 minutes. On: a chain of agents messaging agents is refused after `#vineyard.agentTools.maxHops#` hops, counted from the last time you prompted or answered the session. Fleet-wide; machines on 0.3.46 or older always stop at 3 hops."
+        },
+        "vineyard.agentTools.maxHops": {
+          "type": "integer",
+          "default": 5,
+          "minimum": 1,
+          "maximum": 1000,
+          "scope": "application",
+          "markdownDescription": "The most hops a chain of agents may make while `#vineyard.agentTools.limitHops#` is on: your agent messaging B is one hop, B messaging C is two, and so is B messaging your agent back. Fleet-wide."
         },
         "vineyard.agentTools.sendFiles": {
           "type": "boolean",

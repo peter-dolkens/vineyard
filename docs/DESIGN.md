@@ -472,9 +472,9 @@ to start and talk to. They come from an MCP server built into the daemon binary,
 and every tool is off until a fleet setting turns it on.
 
 * **Turned on by VS Code settings.** `vineyard.agentTools.*` (all off by default) are fleet-wide,
-  sent like the web app's: `req agenttools {tools, at}` to each online machine whose snapshot
+  sent like the web app's: `req agenttools {tools, at, hopLimit}` to each online machine whose snapshot
   `agentTools` differs, the later `at` winning. The daemon keeps the list in config.json
-  (`agentTools`, `agentToolsAt`) and reports it in its snapshot.
+  (`agentTools`, `agentToolsAt`, `agentHopLimit`) and reports it in its snapshot.
 
   | Setting | Tools |
   | --- | --- |
@@ -515,8 +515,7 @@ and every tool is off until a fleet setting turns it on.
   must match `[A-Za-z0-9._+-]{1,64}`.
 * **Driving another agent.** `start_agent` (the `spawn` op) and `message_agent` (`send`) carry an
   `origin {machine, session, hops}`. The receiving daemon refuses them unless its own setting allows
-  `driveAgents`, refuses more than 3 hops (A drives B drives C drives D is the limit; the sender's
-  daemon reports its session's hops with `req agenthops`), and wraps the text in a
+  `driveAgents`, checks for loops (below), and wraps the text in a
   `<vineyard-agent-message>` block that says it came from another agent and not the user, so a
   prompt never passes as the user's own. The reply is the target's last assistant text when its turn
   ends:
@@ -550,10 +549,23 @@ and every tool is off until a fleet setting turns it on.
   * Detection relies on the target being a managed session or one whose transcript ends its turns
     normally; a watch is given up after two hours, and with the sender's session.
 
+* **Loops.** Two agents could keep each other busy for ever, most likely by being polite. So the text
+  around a message says the final message is sent back by itself, and that around a finished reply that
+  it needs no answer. Beyond that there are two versions, chosen by `limitHops`:
+  * **Off (the default): no limit on the length.** Any fixed cap stops long, useful exchanges first.
+    The receiving daemon only refuses a rate no real exchange reaches: over 30 messages in a minute
+    from one session to another (or 30 sessions started by one) pauses that pair for 10 minutes. A file
+    counts once.
+  * **On: a hop limit** of `maxHops` (5 by default), sent as `hopLimit` (0 is off). Each daemon keeps
+    the hops that brought its sessions their latest agent message (`req agenthops`), a message a session
+    sends on carries one more, and the receiver refuses one past its limit. A person's prompt, or answer to a
+    question or permission prompt, sets the session back to 0; a delivered reply does not, or a loop could run on replies.
+  * Daemons up to 0.3.46 know neither, and always refuse a fourth hop.
+
 * **Sending a file.** `send_file {machine, session_id, path, message}` reads one local file (up to
   256 MB) and sends it to the session's machine in 512 KB chunks (`req putfile {id, sessionId, name,
   size, sha256, offset, data, done, note, origin}`). The receiving daemon refuses it unless its own
-  `sendFiles` is on (and the hops are within bounds), stages it in `~/.vineyard/received/.partial`,
+  `sendFiles` is on (and the loop check passes), stages it in `~/.vineyard/received/.partial`,
   checks size and SHA-256, and moves it to `~/.vineyard/received/<session>/<name>`, adding ` (2)` and
   so on rather than overwriting. The name is reduced to a plain file name and the session id must be
   an id, so nothing lands outside that folder; a transfer idle for 10 minutes is dropped. It then tells

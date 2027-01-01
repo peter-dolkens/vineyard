@@ -17,6 +17,8 @@ const HEAD = /^<vineyard-agent-(message|reply)((?:\s+[a-z-]+="(?:[^"\\]|\\.)*")*
 const ATTR = /([a-z-]+)="((?:[^"\\]|\\.)*)"/g;
 /** The sentence every reply ends with; what follows it says something about this one. */
 const REPLY_TAIL = /^Delivered by Vineyard: the reply from an agent you started or messaged with its agent tools, not a message from your user\.\s*/;
+/** Said to the agent after a finished reply; nothing a person needs to read. */
+const NO_ANSWER = /^It needs no answer: message that agent again only if you need something more from it\.\s*/;
 const RESTARTED = /^Vineyard restarted this session (.*?) ?while you were working, which cut your last step short\./;
 const REOPENED = /^Vineyard's daemon stopped while you were working, which ended this session and cut your last step short\. The user has reopened it\./;
 
@@ -60,7 +62,7 @@ export function parseVineyardMessage(text: string): VineyardMessage | undefined 
       body = body.slice(0, m.index).trim();
     }
   }
-  const tail = end < 0 ? '' : t.slice(end).replace(/^<[^>]*>\s*/, '').replace(REPLY_TAIL, '').trim();
+  const tail = end < 0 ? '' : t.slice(end).replace(/^<[^>]*>\s*/, '').replace(REPLY_TAIL, '').replace(NO_ANSWER, '').trim();
   return { kind: 'reply', machine: attrs.get('machine') ?? '', session: attrs.get('session') ?? '', status, body, detail, notes: tail ? [tail] : [] };
 }
 

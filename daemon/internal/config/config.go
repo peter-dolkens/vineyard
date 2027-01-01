@@ -91,6 +91,9 @@ type Config struct {
 	// the latest choice wins, as for WebApp.
 	AgentTools   []string `json:"agentTools,omitempty"`
 	AgentToolsAt int64    `json:"agentToolsAt,omitempty"`
+	// AgentHopLimit is how many hops a chain of agents prompting agents may make on this machine, set
+	// with AgentTools; 0 or missing (the default) is no limit, only a stop for runaway rates.
+	AgentHopLimit *int `json:"agentHopLimit,omitempty"`
 	// How long the agent tools' files are kept (package retention): transcripts fetched from other
 	// machines, by days since last fetched and by the folder's size, and files sent to this
 	// machine's sessions, by age. 0 is the default (7 days, 1024 MB, 14 days); negative keeps for ever.
