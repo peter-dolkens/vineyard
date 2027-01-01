@@ -349,10 +349,30 @@ type Snapshot struct {
 	AgentTools *AgentToolsStatus `json:"agentTools,omitempty"`
 	// Reopen offers the sessions that ended when this machine's daemon last stopped, until answered.
 	Reopen *ReopenOffer `json:"reopen,omitempty"`
+	// Exchanges are this machine's sessions' long, paused, stopped and muted exchanges with other agents.
+	Exchanges []AgentExchange `json:"exchanges,omitempty"`
 	// Warnings are conditions on this machine its owner should fix, in plain sentences (for example a
 	// systemd user service without linger, which stops when the last login session ends).
 	Warnings []string `json:"warnings,omitempty"`
 }
+
+// AgentExchange is two sessions messaging each other (A and B in alphabetical order, whichever began;
+// A is "" for B starting new sessions). Messages is how many have arrived here since Since without a
+// person prompting either, rounded down to 30, 60, 120, ...; 0 when fewer. Until is when a pause ends.
+type AgentExchange struct {
+	A        string `json:"a"`
+	B        string `json:"b"`
+	Messages int    `json:"messages,omitempty"`
+	Since    int64  `json:"since,omitempty"`
+	State    string `json:"state,omitempty"` // Exchange*; "" is running as usual
+	Until    int64  `json:"until,omitempty"`
+}
+
+const (
+	ExchangePaused  = "paused"  // for a while, by the daemon: a runaway rate
+	ExchangeStopped = "stopped" // by the user, until allowed again
+	ExchangeMuted   = "muted"   // by the user: carry on, and do not mention it
+)
 
 // The tools a fleet setting can give Vineyard's sessions, one per vineyard.agentTools setting.
 const (
@@ -365,9 +385,20 @@ const (
 )
 
 // AgentToolsStatus: Tools is the list in force (model.AgentTool*), At when it was chosen (Unix ms).
+// HopLimit is how many hops a chain of agents prompting agents may make, 0 for no limit; left out
+// while nobody has chosen, which is no limit too.
 type AgentToolsStatus struct {
-	Tools []string `json:"tools"`
-	At    int64    `json:"at,omitempty"`
+	Tools    []string `json:"tools"`
+	At       int64    `json:"at,omitempty"`
+	HopLimit *int     `json:"hopLimit,omitempty"`
+}
+
+// HopLimitOrZero is the hop limit in force, 0 for none.
+func (s AgentToolsStatus) HopLimitOrZero() int {
+	if s.HopLimit == nil {
+		return 0
+	}
+	return *s.HopLimit
 }
 
 // WebAppStatus: Listen is where it is meant to serve ("" = off), URLs where it answers while running,

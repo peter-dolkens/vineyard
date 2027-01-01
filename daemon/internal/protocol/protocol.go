@@ -421,7 +421,7 @@ type SendArgs struct {
 // AgentOrigin names the agent behind a send or spawn made with Vineyard's agent tools: the machine
 // and session it runs as, and how many agent-to-agent hops the message has made (1 when the sender
 // was itself prompted by a person). The receiving daemon refuses it unless its own agentTools allow
-// driving, refuses too many hops, and marks the text as coming from an agent, not the user.
+// driving, bounds the hops when a limit is set, and marks the text as coming from an agent, not the user.
 type AgentOrigin struct {
 	Machine string `json:"machine"`
 	Session string `json:"session,omitempty"`
@@ -464,15 +464,28 @@ type PutFileResult struct {
 }
 
 // AgentToolsArgs sets which Vineyard tools a machine gives its sessions ("agenttools"); At is when
-// the setting was chosen, and a daemon keeps the later of two choices.
+// the setting was chosen, and a daemon keeps the later of two choices. HopLimit goes with it (0 is no
+// limit); viewers from before hop limits leave it out.
 type AgentToolsArgs struct {
-	Tools []string `json:"tools"`
-	At    int64    `json:"at"`
+	Tools    []string `json:"tools"`
+	At       int64    `json:"at"`
+	HopLimit *int     `json:"hopLimit,omitempty"`
 }
+
+// AgentReplyTag opens the message that delivers an agent's reply to the session that asked for it.
+const AgentReplyTag = "<vineyard-agent-reply"
 
 // HasCapArgs asks a machine whether it has these programs on its login shell's PATH ("hascap").
 type HasCapArgs struct {
 	Names []string `json:"names"`
+}
+
+// AgentPairArgs is the user's answer to two sessions messaging each other ("agentpair"): "stop"
+// refuses their messages until "allow", "mute" stops mentioning them.
+type AgentPairArgs struct {
+	A      string `json:"a"`
+	B      string `json:"b"`
+	Action string `json:"action"`
 }
 
 // AgentHopsArgs asks how many agent-to-agent hops brought the latest message into a session

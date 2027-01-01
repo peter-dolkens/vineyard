@@ -859,7 +859,7 @@ function vineyardBlock(m: VineyardMessage, sticky: HTMLElement, icon?: string): 
       facts.appendChild(vyFact('Session', sessionMention(session))); // its title in full, which the head may cut
       facts.appendChild(vyFact('Session id', session));
     }
-    if (m.kind === 'message' && m.hops > 1) facts.appendChild(vyFact('Passed on', `through ${m.hops} agents`));
+    if (m.kind === 'message' && m.hops > 1) facts.appendChild(vyFact('Chain', `agent message ${m.hops} since a person last prompted`));
   }
   if (facts.childElementCount) block.appendChild(facts);
 

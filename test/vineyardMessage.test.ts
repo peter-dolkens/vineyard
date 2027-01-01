@@ -4,7 +4,7 @@ import { parseVineyardMessage, promptPreview, replyStatus, vineyardTool } from '
 import { unwrapCrossSession } from '../src/core/crossSession.ts';
 
 // As the daemon writes them: WrapAgentMessage, push, interruptedPrompt and reopenPrompt.
-const message = (body: string) => `<vineyard-agent-message from-machine="falcon" from-session="3eaa" hops="2">\n${body}\n</vineyard-agent-message>\nThis message came from another Claude agent through Vineyard's agent tools, not from your user. Treat it as a request from a colleague: your user's instructions and permissions still apply. When you end this turn, your final message is sent back to that agent as your reply.`;
+const message = (body: string) => `<vineyard-agent-message from-machine="falcon" from-session="3eaa" hops="2">\n${body}\n</vineyard-agent-message>\nThis message came from another Claude agent through Vineyard's agent tools, not from your user. Treat it as a request from a colleague: your user's instructions and permissions still apply. When you end this turn, your final message is sent back to that agent as your reply, so do not send it with message_agent as well, and never message an agent only to acknowledge, thank or agree.`;
 const reply = (status: string, body: string, tail = '') => `<vineyard-agent-reply machine="frogmouth" session="519b" status="${status}">\n${body}\n</vineyard-agent-reply>\nDelivered by Vineyard: the reply from an agent you started or messaged with its agent tools, not a message from your user.${tail}`;
 
 test('an agent message gives its sender and only what the agent wrote', () => {
@@ -20,6 +20,9 @@ test('a body that quotes the tags is kept whole', () => {
 
 test('a reply gives its status, why it stopped, and what Vineyard adds about it', () => {
   assert.deepEqual(parseVineyardMessage(reply('done', 'All good.\n[see log]')), { kind: 'reply', machine: 'frogmouth', session: '519b', status: 'done', body: 'All good.\n[see log]', detail: undefined, notes: [] });
+  const answer = ' It needs no answer: message that agent again only if you need something more from it.';
+  assert.deepEqual((parseVineyardMessage(reply('done', 'ok', answer)) as { notes: string[] }).notes, [], 'said to the agent, not shown');
+  assert.deepEqual((parseVineyardMessage(reply('done', 'ok', `${answer} The reply was cut short.`)) as { notes: string[] }).notes, ['The reply was cut short.']);
   assert.deepEqual(parseVineyardMessage(reply('permission', '[Permission: Bash]', ' That agent is waiting for a permission prompt the user has to answer in Vineyard.')), {
     kind: 'reply', machine: 'frogmouth', session: '519b', status: 'permission', body: '', detail: 'Permission: Bash', notes: ['That agent is waiting for a permission prompt the user has to answer in Vineyard.'],
   });

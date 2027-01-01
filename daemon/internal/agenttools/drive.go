@@ -249,7 +249,7 @@ func (s *Server) push(r Reply) {
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "<vineyard-agent-reply machine=%q session=%q status=%q>\n", r.Machine, r.SessionID, r.Status)
+	fmt.Fprintf(&b, protocol.AgentReplyTag+" machine=%q session=%q status=%q>\n", r.Machine, r.SessionID, r.Status)
 	if r.Text != "" {
 		b.WriteString(r.Text)
 		b.WriteString("\n")
@@ -263,6 +263,8 @@ func (s *Server) push(r Reply) {
 		b.WriteString(" The reply was cut short; fetch_transcript has all of it.")
 	}
 	switch r.Status {
+	case "done":
+		b.WriteString(" It needs no answer: message that agent again only if you need something more from it.")
 	case "permission":
 		b.WriteString(" That agent is waiting for a permission prompt the user has to answer in Vineyard.")
 	case "question":

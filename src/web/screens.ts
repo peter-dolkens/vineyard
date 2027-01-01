@@ -6,6 +6,7 @@
 
 import { promptPreview } from '../core/vineyardMessage.ts';
 import { reopenHeadline } from '../core/reopen.ts';
+import { exchangeNames, exchangeStatus, exchangesOf, wantsNotice } from '../core/exchanges.ts';
 import type { Agent, Snapshot, Usage } from '../core/model.ts';
 import { isBusy, needsAttention } from '../core/model.ts';
 import { STATE_LABEL, agentLabel, basename, planLabel, describeVia, duration, relativeTime, shortModel, subagentLabel, tildify, tokens } from '../core/format.ts';
@@ -348,6 +349,21 @@ export class HomeScreen extends Screen {
     }
     const waiting = store.attention();
     if (waiting.length) sections.push({ key: 'attention', header: 'Needs you', rows: waiting.map(({ agent, machine }) => agentRow(this.ctx, machine, agent, { where: true })) });
+    const talking = store.loaded ? exchangesOf(store.allMachines()) : [];
+    if (talking.length) {
+      sections.push({
+        key: 'exchanges',
+        header: 'Agents talking to each other',
+        rows: talking.map((x) => ({
+          key: x.key,
+          icon: 'comment-discussion',
+          tint: wantsNotice(x) ? 'var(--orange)' : 'var(--gray)',
+          title: exchangeNames(store.allMachines(), x),
+          sub: exchangeStatus(x),
+          onTap: () => flows.exchange(x),
+        })),
+      });
+    }
 
     const machines = machinesFor(store.allMachines(), p);
     if (store.loaded || machines.length) {

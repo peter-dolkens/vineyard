@@ -25,14 +25,27 @@ export function wantedTools(get: (setting: string) => boolean): string[] {
     .sort();
 }
 
+export const DEFAULT_MAX_HOPS = 5;
+const MAX_HOPS = 1000; // as the daemon caps it
+
+/** The hop limit the limitHops and maxHops settings ask for; 0 is no limit. */
+export function wantedHopLimit(limitHops: boolean, maxHops: number): number {
+  if (!limitHops) return 0;
+  return Number.isFinite(maxHops) ? Math.min(Math.max(Math.round(maxHops), 1), MAX_HOPS) : DEFAULT_MAX_HOPS;
+}
+
 /**
- * Whether to send `tools` (chosen at `at`) to a machine reporting `st`. A daemon older than agent
- * tools reports nothing: asking it to keep none is pointless, asking for some is worth one try.
+ * Whether to send `tools` and `hopLimit` (chosen at `at`) to a machine reporting `st`. A daemon older than agent
+ * tools reports nothing: asking it to keep none is pointless, asking for some is worth one try. One
+ * upgraded since this same choice was made has the tools but not the limit, and still takes it.
  */
-export function shouldSendTools(st: AgentToolsStatus | undefined, tools: string[], at: number): boolean {
+export function shouldSendTools(st: AgentToolsStatus | undefined, tools: string[], at: number, hopLimit = 0): boolean {
   if (!at) return false;
   if (!st) return tools.length > 0;
-  if ((st.at ?? 0) >= at) return false;
+  const heldAt = st.at ?? 0;
+  if (heldAt > at) return false;
+  if (heldAt === at) return st.hopLimit === undefined && hopLimit > 0;
+  if ((st.hopLimit ?? 0) !== hopLimit) return true;
   const have = [...(st.tools ?? [])].sort();
   return have.length !== tools.length || have.some((t, i) => t !== tools[i]);
 }

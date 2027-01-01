@@ -221,8 +221,13 @@ type Node struct {
 	// ccUpdate runs `claude update` for viewers (claudeupdate.go).
 	ccUpdate claudeUpdater
 	// agentHops is, per session, how many agent-to-agent hops brought its latest agent message
-	// (agenttools.go). Memory only: a restart forgets it, and the session's next send counts from 1.
+	// (agenttools.go). Memory only: a restart, or a person's prompt or answer, forgets it, and the session's next
+	// send counts from 1.
 	agentHops map[string]int
+	// agentRates is, per sending machine, session and target session, its latest messages (agenttools.go).
+	agentRates map[[3]string]*agentRate
+	// exchanges counts the agent messages between two sessions since a person prompted either (exchanges.go).
+	exchanges map[[2]string]*exchange
 	// puts are files being sent to this machine's sessions (files.go).
 	puts putFiles
 	// sweeper clears out old fetched transcripts and received files (package retention).
@@ -1550,6 +1555,7 @@ func (n *Node) collectSelf(force bool) {
 		snap.WebApp = &st
 	}
 	snap.Reopen = n.reopenOffer(snap.Agents)
+	snap.Exchanges = n.exchangesReport(snap.Agents, time.Now())
 	snap.Epoch = n.epoch
 	canon := canonical(snap)
 
@@ -1935,16 +1941,14 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			return nil, err
 		}
 		if a.Origin != nil {
-			text, err := n.acceptAgentOrigin(a.Origin, a.Text)
+			text, err := n.acceptAgentOrigin(a.Origin, a.SessionID, a.Text)
 			if err != nil {
 				return nil, err
 			}
 			a.Text = text
 		}
 		if n.opts.Managed != nil && n.opts.Managed.Has(a.SessionID) {
-			if a.Origin != nil {
-				n.noteAgentHops(a.SessionID, a.Origin.Hops)
-			}
+			n.notePrompt(a.SessionID, a.Text, a.Origin)
 			if err := n.opts.Managed.SendWithAttachments(a.SessionID, a.Text, a.Attachments); err != nil {
 				return nil, err
 			}
@@ -1959,9 +1963,7 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if a.Origin != nil {
-			n.noteAgentHops(a.SessionID, a.Origin.Hops)
-		}
+		n.notePrompt(a.SessionID, a.Text, a.Origin)
 		n.kickCollector()
 		return json.Marshal(map[string]any{"msgId": id})
 	case "spawn":
@@ -1984,7 +1986,7 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			if o.Resume != "" {
 				return nil, errors.New("an agent may start new sessions, not resume existing ones")
 			}
-			text, err := n.acceptAgentOrigin(oa.Origin, o.Prompt)
+			text, err := n.acceptAgentOrigin(oa.Origin, "", o.Prompt)
 			if err != nil {
 				return nil, err
 			}
@@ -2007,8 +2009,8 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if oa.Origin != nil {
-			n.noteAgentHops(sid, oa.Origin.Hops)
+		if oa.Origin != nil || o.Prompt != "" {
+			n.notePrompt(sid, o.Prompt, oa.Origin)
 		}
 		n.kickCollector()
 		return json.Marshal(map[string]any{"sessionId": sid, "defaults": defaults, "stale": stale})
@@ -2023,6 +2025,7 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 		if err := n.opts.Managed.Respond(a.SessionID, a.RequestID, a.Response); err != nil {
 			return nil, err
 		}
+		n.personPrompted(a.SessionID) // only a person answers a question or permission prompt
 		n.kickCollector()
 		return json.RawMessage(`{"ok":true}`), nil
 	case "interrupt", "stop":
@@ -2388,6 +2391,12 @@ func (n *Node) handleLocal(r protocol.Request) (json.RawMessage, error) {
 			return nil, err
 		}
 		return n.putFile(a)
+	case "agentpair":
+		var a protocol.AgentPairArgs
+		if err := json.Unmarshal(r.Args, &a); err != nil {
+			return nil, err
+		}
+		return n.handleAgentPair(a)
 	case "agenthops":
 		var a protocol.AgentHopsArgs
 		if err := json.Unmarshal(r.Args, &a); err != nil {

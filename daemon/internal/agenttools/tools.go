@@ -115,7 +115,7 @@ var allTools = []*tool{
 	},
 	{
 		name: "message_agent", setting: model.AgentToolDrive, title: "Message an agent",
-		description: "Sends a message to a running session on any fleet machine, marked as coming from you (an agent), not the user. Returns once delivered; the reply (its final message when the turn ends) arrives in this conversation as a <vineyard-agent-reply> message, or use await_agent.",
+		description: "Sends a message to a running session on any fleet machine, marked as coming from you (an agent), not the user. Use it when you need something from that agent, never only to acknowledge or thank it: every message costs it a turn. To answer an agent that messaged you, just end your turn; your final message is sent back. Returns once delivered; the reply (its final message when the turn ends) arrives in this conversation as a <vineyard-agent-reply> message, or use await_agent.",
 		schema: obj(map[string]any{
 			"machine":    str("Machine id or name."),
 			"session_id": str("The session to message (list_sessions shows them)."),
