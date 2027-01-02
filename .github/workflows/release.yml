@@ -153,7 +153,7 @@ jobs:
           USE_ENTRA: ${{ vars.AZURE_CLIENT_ID != '' }}
           VSCE_PAT: ${{ vars.AZURE_CLIENT_ID == '' && secrets.VSCE_PAT || '' }}
         run: |
-          VSCE="npx --yes @vscode/vsce@3.9.2"
+          VSCE="npx --yes @vscode/vsce@4.1.1"
           # Idempotent: a version published by hand must not fail the release.
           if $VSCE show peter-dolkens.vineyard --json | node -e '
             let d="";process.stdin.on("data",c=>d+=c).on("end",()=>{const j=JSON.parse(d);process.exit((j.versions||[]).some(v=>v.version===process.env.VERSION)?0:1)})'; then
