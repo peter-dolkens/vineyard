@@ -78,6 +78,7 @@ export function md(text: string, breaks = false): HTMLElement {
   const d = document.createElement('div');
   d.className = 'md';
   const html = marked.parse(escapeUnknownTags(text), { breaks }) as string;
-  d.appendChild(DOMPurify.sanitize(html, { ...CONFIG, RETURN_DOM_FRAGMENT: true }));
+  const clean = DOMPurify.sanitize(html, { ...CONFIG, RETURN_DOM_FRAGMENT: true });
+  if (clean) d.appendChild(clean); // null when nothing may be shown
   return d;
 }

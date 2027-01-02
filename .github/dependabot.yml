@@ -1,0 +1,12 @@
+# Keeps the SHA-pinned actions and the Go toolchain line current. npm security updates come
+# from the repository's Dependabot security-updates setting.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: gomod
+    directory: /daemon
+    schedule:
+      interval: weekly
