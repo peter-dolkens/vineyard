@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,28 @@ func TestPutFileRefusesDamageBadNamesAndUnapprovedAgents(t *testing.T) {
 	gap.Offset = 4
 	if _, err := n.putFile(gap); err == nil {
 		t.Fatal("a gap in the file was accepted")
+	}
+}
+
+func TestInFolderSurvivesASweepRemovingTheEmptyFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "received", ".partial")
+	tries := 0
+	err := inFolder(dir, func() error {
+		if tries++; tries == 1 {
+			_ = os.Remove(dir) // the sweep, between making the folder and using it
+		}
+		return os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600)
+	})
+	if err != nil || tries != 2 {
+		t.Fatalf("err %v after %d tries, want success on the second", err, tries)
+	}
+	// Any other failure is reported at once, and a file that stays missing does not loop for ever.
+	tries = 0
+	if err := inFolder(dir, func() error { tries++; return os.ErrPermission }); !errors.Is(err, os.ErrPermission) || tries != 1 {
+		t.Fatalf("err %v after %d tries", err, tries)
+	}
+	tries = 0
+	if err := inFolder(dir, func() error { tries++; return os.ErrNotExist }); !errors.Is(err, os.ErrNotExist) || tries != 3 {
+		t.Fatalf("err %v after %d tries", err, tries)
 	}
 }

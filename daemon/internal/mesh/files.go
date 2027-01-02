@@ -91,6 +91,19 @@ func freePath(dir, name string) string {
 	}
 }
 
+// inFolder makes dir and runs use, which puts something in it. A retention sweep running meanwhile
+// removes folders it finds empty, possibly this one in between, so a missing folder is made again.
+func inFolder(dir string, use func() error) error {
+	for try := 1; ; try++ {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := use(); err == nil || try == 3 || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+}
+
 // putFile takes one chunk of a file sent to a session on this machine.
 func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 	if !transferIDRe.MatchString(a.ID) {
@@ -155,13 +168,12 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 			return nil, fmt.Errorf("%d transfers already in progress; try again later", len(p.cur))
 		}
 		partial := filepath.Join(ReceivedDir(), ".partial")
-		if err := os.MkdirAll(partial, 0o700); err != nil {
-			p.mu.Unlock()
-			return nil, err
-		}
 		path := filepath.Join(partial, a.ID)
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
-		if err != nil {
+		var f *os.File
+		if err := inFolder(partial, func() (err error) {
+			f, err = os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			return err
+		}); err != nil {
 			p.mu.Unlock()
 			return nil, err
 		}
@@ -215,12 +227,11 @@ func (n *Node) putFile(a protocol.PutFileArgs) (json.RawMessage, error) {
 		return nil, errors.New("the file arrived damaged (size or checksum differs); send it again")
 	}
 	dir := filepath.Join(ReceivedDir(), t.args.SessionID)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		_ = os.Remove(t.path)
-		return nil, err
-	}
-	final := freePath(dir, name)
-	if err := os.Rename(t.path, final); err != nil {
+	var final string
+	if err := inFolder(dir, func() error {
+		final = freePath(dir, name)
+		return os.Rename(t.path, final)
+	}); err != nil {
 		_ = os.Remove(t.path)
 		return nil, err
 	}
